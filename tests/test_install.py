@@ -8,7 +8,91 @@ import sys
 import tempfile
 import unittest
 
+if __package__:
+    from .skill_discovery import observe
+else:
+    from skill_discovery import observe
+
 SKILL = Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe"
+
+
+class DiscoveryTest(unittest.TestCase):
+    """Offline event fixtures. Only the separate live probe calls Codex."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.project = Path(tmp.name).resolve() / "test-cd-run" / "시험 프로젝트"
+        self.relative = ".agents/skills/meshrecipe/SKILL.md"
+        self.target = self.project / self.relative
+        self.target.parent.mkdir(parents=True)
+        self.header = "---\nname: meshrecipe\ndescription: test\n---\n"
+        self.content = self.header + "\n# MeshRecipe\nfirst\nlast\n"
+        self.target.write_text(self.content, encoding="utf-8")
+        self.reply = dict(type="item.completed", item=dict(type="agent_message", text="MeshRecipe"))
+        self.end = dict(type="turn.completed")
+
+    def read(self, **changes):
+        item = dict(id="item_2", type="command_execution", exit_code=0,
+                    command=r"Get-Content .agents\skills\meshrecipe\SKILL.md",
+                    aggregated_output=self.content)
+        return dict(type="item.completed", item={**item, **changes})
+
+    def result(self, *reads):
+        return observe([*reads, self.reply, self.end], self.target)
+
+    def test_no_read_and_unrelated_skill(self):
+        self.assertEqual(self.result(), (False, "MeshRecipe", None))
+        other = self.read(command="cat other/SKILL.md", aggregated_output="name: meshrecipe-other")
+        self.assertIs(self.result(other)[0], False)
+
+    def test_full_project_read_with_retry(self):
+        failure = self.read(id="item_1", exit_code=-1)
+        self.assertIsNone(self.result(failure)[0])
+        self.assertIsNone(self.result(self.read(status="failed"))[0])
+        output = "\ufeff" + self.content.replace("\n", "\r\n") + "\r\n"
+        for path in (self.relative, "./" + self.relative, str(self.target),
+                     self.target.as_posix(), str(self.target).replace("\\", "\\\\")):
+            with self.subTest(path=path):
+                event = self.read(command=f"Get-Content -LiteralPath '{path}' -Raw", aggregated_output=output)
+                read, answer, proof = self.result(failure, event)
+                self.assertIs(read, True)
+                self.assertEqual(answer, "MeshRecipe")
+                self.assertEqual(proof["id"], "item_2")
+                self.assertEqual(proof["command"], event["item"]["command"])
+                self.assertEqual(proof["skill_sha256"], proof["output_sha256"])
+        combined = self.read(aggregated_output="before\n" + self.content + "after\n")
+        self.assertIs(self.result(combined)[0], True)
+
+    def test_partial_or_stale_body(self):
+        for content in ("", self.header, self.content[:-3], self.content.replace("first", "stale")):
+            with self.subTest(content=content):
+                event = self.read(command=f"Get-Content {self.relative} -TotalCount 4", aggregated_output=content)
+                read, _, proof = self.result(event)
+                self.assertIsNone(read)
+                self.assertFalse(proof["full_document"])
+        self.target.write_text(self.header, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.result(self.read(aggregated_output=self.header))
+
+    def test_identical_body_from_another_location(self):
+        for prefix in ("$HOME/", "../", "C:/other/", "/tmp/", "~/", "other/", "other\\"):
+            with self.subTest(prefix=prefix):
+                event = self.read(command=f"cat '{prefix}{self.relative}'")
+                read, _, proof = self.result(event)
+                self.assertIsNone(read)
+                self.assertIsNone(proof["matched_path"])
+        for cmd in (f"cd ..; cat {self.relative}", f"cat {self.relative} ~/{self.relative}",
+                    f"cat {self.relative}.old"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.result(self.read(command=cmd))[0])
+
+    def test_incomplete_turn(self):
+        comment = dict(type="item.completed", item=dict(self.reply["item"], phase="commentary"))
+        started = dict(self.read(), type="item.started")
+        for events in ([started, self.reply, self.end], [self.read(), self.reply], [self.read(), comment, self.end],
+                       [self.read(), dict(type="turn.failed"), self.reply, self.end]):
+            self.assertIsNone(observe(events, self.target)[0])
 
 
 class InstallTest(unittest.TestCase):

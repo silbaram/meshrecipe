@@ -27,9 +27,15 @@ npx skills add silbaram/meshrecipe --skill meshrecipe -a codex -g
 
 ## 첫 작업
 
-Codex에서 작업 폴더를 열고 이미지를 첨부한 뒤 아래처럼 요청합니다.
+Codex에서 설치한 프로젝트를 열고 모델과 원하는 결과를 말합니다. `$meshrecipe` 없이도 요청에 따라 스킬이 선택됩니다.
 
-> 이 시안으로 휴대용 공구함을 만들어 줘. 뚜껑과 걸쇠는 편집할 수 있게 나누고 GLB도 확인해 줘.
+> 이 사진의 공구함을 블렌더로 모델링해 줘. 뚜껑과 걸쇠는 따로 편집할 수 있게 나누고 GLB도 확인해 줘.
+
+> 사진은 이따 올릴게. 사족 로봇의 다리 외장과 축을 따로 만들려면 이 프로젝트에서 어떻게 진행할지 계획만 알려 줘.
+
+계획만 요청하면 작업 순서를 제안합니다. 기존 결과 검토만 요청하면 제공한 자료를 직접 확인하고 근거와 한계를 보고합니다. 두 경우 모두 파일을 변경하거나 등록하지 않습니다. 일반적인 Blender 사용법, 그림 생성이나 모션만 요청하는 경우는 대상에서 제외합니다.
+
+짧은 요청에서 자동 선택이 누락되면 `$meshrecipe`로 직접 지정할 수 있습니다. 모델링 전용 프로젝트에는 [선택 규칙 한 문단](.agents/skills/meshrecipe/assets/modeling-project.md)을 프로젝트 루트의 `AGENTS.md`에 추가할 수 있습니다. 기존 지시는 유지하세요. 이 규칙은 선택 사항이며 스킬 설치만으로 프로젝트 지침이 바뀌지 않습니다.
 
 사용 중인 환경에서 별도 위임을 지원하지 않으면 단계별로 직접 작업하고 `local`로 기록합니다.
 
@@ -65,7 +71,7 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 > $meshrecipe 이 굴착기 편집본에서 운전석 유리 투명도를 유지한 채 GLB만 다시 내보내고 비교해 줘.
 
-기존 .blend에서 새 폴더로 재출력할 수 있습니다. 원본과 GLB 내부 값, Blender 재입력 결과의 단색 재질·투명도·면 배정을 대조합니다. 이전 검수 기록에 재질 정보가 없으면 미검증으로 표시합니다. [지원 범위와 재출력](.agents/skills/meshrecipe/references/materials.md)
+기존 `.blend`에서 보이는 메시를 정적 GLB로 새 폴더에 내보냅니다. 리그·스킨·애니메이션·모프·이미지 텍스처·정점 색상을 보존해야 하는 변환은 지원하지 않습니다. 원본과 GLB 내부 값, Blender 재입력 결과의 단색 재질·투명도·면 배정을 대조합니다. 이전 검수 기록에 재질 정보가 없으면 미검증으로 표시합니다. [지원 범위와 재출력](.agents/skills/meshrecipe/references/materials.md)
 
 ## 개발 검증
 
@@ -77,3 +83,11 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python te
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_reuse.py -- runs-test-reuse
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_geometry.py -- runs-test-geometry
 ```
+
+### 자동 선택 시험
+
+`python -B tests/skill_discovery.py <새 폴더>`는 별도 프로젝트에 스킬만 복사하고 한국어 요청 10개를 각각 새 Codex CLI 읽기 전용 세션에서 시험합니다. `--project-guide`를 추가하면 시험 폴더에만 위 규칙을 적용합니다. 로그인과 모델 사용량이 필요한 선택적 시험이며 단위 테스트에는 포함되지 않습니다.
+
+완료된 응답에서 시험 프로젝트의 `SKILL.md` 경로와 본문 전체가 같은 성공 명령에 확인될 때만 결과 JSON의 `read`가 `true`입니다. 열람 흔적이 없으면 `false`, 다른 사본·부분 출력·명령 실패 등으로 확인이 어려우면 `null`입니다. `null`은 미열람으로 채점하지 않습니다.
+
+`read_event`에는 해당 명령과 종료 코드, 경로·본문 일치 여부, 문서와 명령 출력의 SHA-256이 남습니다. 해시는 UTF-8 BOM과 줄바꿈 차이를 정규화합니다. 여러 파일을 함께 읽으면 출력 해시는 달라질 수 있습니다. 자동 선택은 실행마다 달라질 수 있고 열람만으로 답변의 적절성을 알 수 없으므로 `answer`도 확인하세요.
