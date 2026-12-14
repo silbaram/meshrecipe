@@ -1,0 +1,65 @@
+# 모델 제작과 품질 검증
+
+Python 3.11 이상과 Blender를 사용한다. Blender 5.2.2로 검증했다. 별도 패키지는 필요 없다. 작업 프로젝트에서 실행한다. 스크립트와 역할 파일은 현재 읽은 스킬 폴더에서 찾는다. Blender는 `BLENDER_EXE` 환경 변수, PATH, macOS 또는 Windows 기본 설치 폴더 순으로 탐색한다. 실행은 별도 백그라운드에서 한다. 현재 열린 Blender의 편집 상태를 건드리지 않는다. 실시간 확인이 필요할 때만 rust-blender-mcp를 사용한다.
+
+## 준비
+
+```powershell
+$env:PYTHONUTF8 = '1'
+# $skillRoot는 현재 읽은 SKILL.md의 상위 폴더 절대 경로
+$s = Join-Path $skillRoot 'scripts'
+$runner = Join-Path $s 'job.py'
+$info = python -B $runner doctor | ConvertFrom-Json
+$job = Join-Path $info.runs 'workshop-case-001'
+$art = Join-Path (Get-Location) 'case.png'
+python -B "$s\library.py" search '공구함 상자'
+python -B $runner start --job $job --reference $art --route simple --reason '반복 보호대와 걸쇠' --family workshop-case --title '정비용 공구함' --tag 공구함 --tag 상자
+```
+
+예시는 실제 시안과 경로로 바꾼다. `doctor`가 실패하면 누락된 실행 파일이나 역할을 확인한다. 기존 작업을 덮어쓰지 않도록 매번 새 작업명을 사용한다. 지정된 작업 공간에 기록해야 할 때는 그 안의 새 폴더를 `--job`으로 지정한다. 하나의 PNG·JPEG는 `--reference`, 분리된 네 면은 `--views $front $left $right $back`을 사용한다. `--reuse` 등은 [모델 관리](library.md)를 참조한다. 명시적인 신규 제작은 `--fresh`다. `--no-library`는 결과 등록을 생략한다.
+
+선택 사항인 `--masks 폴더`에는 `front.png`, `left.png`, `right.png`, `back.png` 중 확인된 시점만 둔다. 8비트 비인터레이스 PNG, 흰 물체와 검정 배경의 이진 마스크 또는 투명 배경이며 가장자리에 최소 1픽셀의 빈 여백이 필요하다. 같은 방향과 자세를 갖는 정투영 시안에만 사용한다. 초안 외곽의 중심과 긴 축에 맞춰 균일하게 정렬하고 같은 변환을 보강본에도 적용한다. 시점별 IoU와 평균 변화는 원화의 외곽 비교 전용이다. 절대 크기, 위치, 홈 깊이는 별도 판단한다.
+
+## 제작
+
+코디네이터가 각 역할을 위임한다. `--executed-as`에는 실제로 요청한 추론 수준을 기록한다. 이 옵션 자체로 모델이나 에이전트가 실행되지는 않는다. 별도 역할을 사용할 수 없으면 `local`을 기록한다. `base`에 `base.py`와 `handoff.md`, `refined`와 `retry`에 `refine.py`와 `handoff.md`가 필요하다.
+
+```powershell
+python -B $runner run --job $job --stage base --executed-as low --size 960
+python -B $runner run --job $job --stage refined --executed-as medium --locks "$job\locks.json"
+python -B $runner inspect --job $job
+```
+
+- 정밀 경로에서 추론 수준은 `high`, `xhigh` 순이다. `<단계>/result.json`의 `run`이 검증된 폴더다. 보강 코드는 검증된 최초 초안의 임시 사본을 `--base`로 받는다. 이 파일에 저장하면 실행이 중단되므로 `--out`에 새 파일을 쓴다. 렌더는 초안의 `review/frame.json`을 재사용한다. 중요 형상이 잘리면 새 작업에서 초안부터 `--padding 1.35` 등으로 조정한다.
+- 잠금 대상이 없으면 `--locks`를 생략한다. 부분 수정에서는 초안의 `review/audit.json`에서 확인한 정확한 이름으로 `["Helmet.Core","Ear.Shell.L"]` 같은 JSON 배열을 만들거나 `--lock 이름`을 반복한다. 지정한 대상이 없거나 편집 메시, 월드 변환, 평가된 형상, 표시 상태·단색 재질 등이 바뀌면 검증을 중단한다. 재보강은 이전 잠금을 이어받는다. 모델·부품을 가져올 때 원형부터 보존할 대상이 있다면 초안 실행에도 `--locks`를 지정한다. 초안에서 시작한 잠금은 모든 보강 단계로 이어진다.
+- `--contacts 파일`로 `[{"a":"판 이름","b":"받침 이름","tolerance":0.002}]` 같은 JSON 배열을 전달한다. 단위는 모델의 월드 좌표다. 실제 조립 의도에 맞게 값을 정한다. 재입력된 GLB에서 지정한 쌍만 표면 교차와 정점에서 반대편 표면까지의 최소 간격으로 조사한다. `near` 외에는 검토 경고다. 정확한 관통 깊이나 기계 동작을 증명하지 않는다.
+- Blender는 .blend를 다시 열어 보이는 메시를 평가한다. 뷰포트와 렌더 수정자의 표시와 세분화 단계 불일치, 잘림, 재입력 후 부품명·경계·삼각형 수·월드 공간 삼각형 좌표와 면 방향 불일치는 차단한다. 삼각형 순서와 UV·노멀 경계의 정점 분리는 허용한다. 셰이딩과 피벗까지 동일하다고 해석하지 않는다.
+
+## 독립 검수와 채택
+
+`inspect`가 출력한 `evidence`는 대상 파일의 검증 기록에 연결된다. 검수자는 실제로 확인한 시점만 기록하고, 원화·각 후보의 PNG·검증 기록을 확인해 `assessment.json`을 작성한다. 아래 문구를 관찰 결과로 바꾼다.
+
+```json
+{
+  "evidence": "inspect에서 출력한 값",
+  "reviewer": "qa_medium",
+  "decision": "refined",
+  "views": ["front","left","right","back","angle","roundtrip"],
+  "why": "선택 근거",
+  "visual": "원화와 실제로 대조한 부분",
+  "limits": "관찰할 수 없거나 검증하지 않은 사항"
+}
+```
+
+`reviewer`는 간단 경로에서 `qa_medium`, 정밀 경로에서 `qa_high`를 쓴다. 직접 검수했다면 `local`을 쓴다. 자동 채택에는 초안과 하나 이상의 유효한 보강본이 필요하다. `views`는 확인한 여섯 시점의 이름을 각 한 번씩 적은 배열이어야 한다. `decision`은 `base`, `refined`, `retry`, `revise` 중 하나다. `revise`면 구체적 수정 사항을 반영해 `retry`를 실행하고 새 `inspect` 결과를 사용한다. 검수 파일은 별도 이름으로 보관하고 `--assessment <새 파일>`로 지정할 수 있다. 채택한 형상에 경고가 있으면 원인을 우선 고친다. 의도된 경우에만 `accept_warning`에 이유를 쓴다.
+
+```powershell
+python -B $runner finish --job $job --choose auto
+python -B "$s\library.py" verify
+```
+
+검수 지시와 다른 후보 선택이 필요하거나 복구할 때는 `--choose base|refined|retry`와 `--why`, `--visual`, `--limits`로 명시해 수동 채택한다. 경고가 있으면 `--accept-warning`도 필요하다. 완료된 `final`에는 편집본, GLB, 사선 PNG, 검증 JSON, 선택 기록, 보고서와 가능한 경우 비교 HTML 및 마스크 수치가 있다.
+
+## 복구
+
+실패 시 `build.log`, `review.log`와 `audit.json`을 확인하고 코드 수정 후 같은 단계를 재실행한다. 새 시도는 `v02`처럼 분리된다. 완료 기록은 임시 파일을 다 쓴 뒤 한 번에 게시한다. 기록이 손상됐을 때만 `run --recover`로 이전 기록을 남기고 재검증한다. 복구 시 기존 단계의 잠금과 접합 목록도 해시를 확인해 이어받는다. 목록 자체를 확인할 수 없으면 해당 검사 파일을 다시 지정한다. 초안을 재생성해 기존 보강본이 무효가 됐을 때도 `--recover`로 보강 단계를 재실행한다. 정상 완료된 단계는 덮어쓸 수 없다. 미채택 후보가 손상되면 보고서에 제외 사유를 남긴다. 보강이 불가능하면 유효한 초안만 선택하고 비교 생략을 밝힌다.

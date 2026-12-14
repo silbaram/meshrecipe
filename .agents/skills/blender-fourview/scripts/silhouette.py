@@ -1,0 +1,241 @@
+"""Compare prepared orthographic masks with two fixed-frame Blender reviews.
+
+Supply one or more front.png, left.png, right.png, back.png masks. Use opaque
+white on black (binary), or cutouts with transparent background (alpha >= 128).
+Leave a clear border. Only 8-bit non-interlaced gray, gray+alpha, RGB, RGBA PNGs.
+Render both reviews with review.py --alpha and the same frame.json.
+"""
+import argparse
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import struct
+import zlib
+
+
+VIEWS = {"front": [0, -1, 0], "left": [1, 0, 0], "right": [-1, 0, 0], "back": [0, 1, 0]}
+THRESHOLD = bytes([0] * 128 + [1] * 128)
+
+
+def png(path, alpha_only=False):
+    """Decode the supported PNG subset, including the five row filters."""
+    if path.stat().st_size > 300 * 1024**2:
+        raise ValueError(f"PNG exceeds 300 MiB: {path}")
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[8:16] != b"\0\0\0\rIHDR":
+        raise ValueError(f"Missing PNG header: {path}")
+    pos = 8
+    compressed = bytearray()
+    while pos + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, pos)
+        end = pos + 8 + length
+        if end + 4 > len(data) or zlib.crc32(data[pos+4:end]) != int.from_bytes(data[end:end+4], "big"):
+            raise ValueError(f"Truncated PNG or invalid CRC: {path}")
+        if kind == b"IHDR" and pos == 8:
+            w, h, depth, mode, method, filtering, interlace = struct.unpack_from(">IIBBBBB", data, pos+8)
+            channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(mode)
+            if not (1 <= w <= 8192 and 1 <= h <= 8192 and channels and depth == 8
+                    and method == filtering == interlace == 0):
+                raise ValueError(f"Expected non-interlaced 8-bit gray, gray+A, RGB or RGBA, up to 8192 px: {path}")
+            if alpha_only and mode != 6:
+                raise ValueError(f"Re-render both reviews with review.py --alpha: {path}")
+        elif kind == b"IDAT":
+            compressed.extend(data[pos+8:end])
+        elif kind == b"IEND" and not length and end + 4 == len(data):
+            break
+        elif kind in (b"tRNS", b"acTL") or kind[:1].isupper() and kind != b"PLTE":
+            raise ValueError(f"Unsupported PNG chunk {kind!r}: {path}")
+        pos = end + 4
+    else:
+        raise ValueError(f"Missing PNG end: {path}")
+    del data
+    stride = 1 + w * channels
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(compressed, stride * h + 1)
+    if not decoder.eof or decoder.unused_data or len(raw) != stride * h:
+        raise ValueError(f"Invalid PNG data length: {path}")
+
+    # PNG filters operate independently per channel. Alpha needs no RGB decoding.
+    step = 1 if alpha_only else channels
+    previous = bytearray(w * step)
+    pixels = bytearray()
+    for pos in range(0, len(raw), stride):
+        kind = raw[pos]
+        if kind > 4:
+            raise ValueError(f"Invalid PNG filter: {path}")
+        row = bytearray(raw[pos+channels:pos+stride:channels] if alpha_only else raw[pos+1:pos+stride])
+        if kind:
+            for x, value in enumerate(row):
+                a = row[x-step] if x >= step else 0
+                b = previous[x]
+                if kind == 1:
+                    prediction = a
+                elif kind == 2:
+                    prediction = b
+                elif kind == 3:
+                    prediction = (a + b) // 2
+                else:  # Paeth
+                    c = previous[x-step] if x >= step else 0
+                    da, db, dc = abs(b-c), abs(a-c), abs(a+b-2*c)
+                    prediction = a if da <= db and da <= dc else b if db <= dc else c
+                row[x] = (value + prediction) & 255
+        pixels.extend(row)
+        previous = row
+    return w, h, step, pixels
+
+
+@dataclass
+class Mask:
+    w: int
+    h: int
+    pixels: bytearray
+    box: tuple[int, int, int, int]  # left, top, exclusive right, exclusive bottom
+
+
+def legacy_mask(pixels, w, path):
+    """Only for the original Workbench AgX studio background with light dither."""
+    border = pixels[:3*w] + pixels[-3*w:]
+    for i in range(3*w, len(pixels)-3*w, 3*w):
+        border.extend(pixels[i:i+3])
+        border.extend(pixels[i+3*w-3:i+3*w])
+    # Combine channel-wise comparisons, one bit per byte. No color segmentation
+    # is reliable when the material matches the background.
+    def outside(data, tolerance):
+        bits = 0
+        for i, bg in enumerate((67, 76, 85)):
+            lookup = bytes(int(abs(c - bg) > tolerance) for c in range(256))
+            bits |= int.from_bytes(data[i::3].translate(lookup), "big")
+        return bits
+    if outside(border, 3):
+        raise ValueError(f"Unexpected RGB background or clipped model, re-render with --alpha: {path}")
+    foreground = outside(pixels, 6)
+    uncertain = outside(pixels, 3).bit_count() - foreground.bit_count()
+    if uncertain > foreground.bit_count() * 0.05:
+        raise ValueError(f"Ambiguous RGB segmentation, re-render with --alpha: {path}")
+    return bytearray(foreground.to_bytes(len(pixels)//3, "big"))
+
+
+def load_mask(path, mode="reference"):
+    w, h, n, pixels = png(path, alpha_only=mode == "alpha")
+    if mode == "alpha":
+        bits = pixels.translate(THRESHOLD)
+    elif mode == "legacy":
+        if n != 3:
+            raise ValueError(f"--legacy-rgb expects RGB review images: {path}")
+        bits = legacy_mask(pixels, w, path)
+    elif n in (2, 4) and min(pixels[n-1::n]) < 255:
+        bits = pixels[n-1::n].translate(THRESHOLD)
+    else:
+        gray = pixels[::n]
+        if gray.strip(b"\0\xff") or (n >= 3 and not gray == pixels[1::n] == pixels[2::n]):
+            raise ValueError(f"Use white (255) on black (0), or a transparent cutout: {path}")
+        bits = gray.translate(THRESHOLD)
+    if 1 not in bits:
+        raise ValueError(f"Empty silhouette: {path}")
+    left, top, right, bottom = w, bits.index(1)//w, 0, bits.rindex(1)//w + 1
+    for y in range(top, bottom):
+        row = bits[y*w:(y+1)*w]
+        if 1 in row:
+            left, right = min(left, row.index(1)), max(right, row.rindex(1) + 1)
+    if not left or not top or right == w or bottom == h:
+        raise ValueError(f"Silhouette touches image edge. Provide a clear border: {path}")
+    return Mask(w, h, bits, (left, top, right, bottom))
+
+
+def align(reference, base):
+    """Place reference pixel centers on the base grid, preserving aspect ratio."""
+    x, y, r, b = reference.box
+    X, Y, R, B = base.box
+    scale = max(R-X, B-Y) / max(r-x, b-y)
+    dx, dy = (X+R - (x+r)*scale)/2, (Y+B - (y+b)*scale)/2
+    if min(x*scale+dx, y*scale+dy, base.w-r*scale-dx, base.h-b*scale-dy) < -1e-7:
+        raise ValueError("Aligned mask would be clipped. Re-render both models with more padding.")
+    xs = [math.floor((i+0.5-dx)/scale) for i in range(base.w)]
+    xs = [i if x <= i < r else 0 for i in xs]  # column zero is always background
+    target = bytearray()
+    for j in range(base.h):
+        src_y = math.floor((j+0.5-dy)/scale)
+        if y <= src_y < b:
+            row = reference.pixels[src_y*reference.w:(src_y+1)*reference.w]
+            target.extend(map(row.__getitem__, xs))
+        else:
+            target.extend(bytes(base.w))
+    if 1 not in target:
+        raise ValueError("Mask vanished at review resolution. Increase review size.")
+    return target, dict(scale=scale, offset_px=[dx, dy], reference_box=reference.box, base_box=base.box)
+
+
+def iou(target, model):
+    intersection = (int.from_bytes(target, "big") & int.from_bytes(model.pixels, "big")).bit_count()
+    union = target.count(1) + model.pixels.count(1) - intersection
+    return intersection / union
+
+
+def scores(a, b):
+    return dict(base_iou=a, refined_iou=b, delta=b-a)
+
+
+def compare(masks, base, refined, legacy_rgb=False):
+    views = [v for v in VIEWS if (masks / f"{v}.png").is_file()]
+    if not views:
+        raise ValueError("Supply at least one prepared front.png, left.png, right.png or back.png")
+    frames = [json.loads((d / "frame.json").read_text(encoding="utf-8-sig")) for d in (base, refined)]
+    frame = frames[0]
+    if frame != frames[1]:
+        raise ValueError("Different frame.json files. Render refined with the base --frame.")
+    if not (isinstance(frame, dict) and isinstance(frame.get("size"), int)
+            and isinstance(frame.get("center"), list) and len(frame["center"]) == 3
+            and all(isinstance(x, (float, int)) and math.isfinite(x)
+                    for x in [*frame["center"], frame.get("ortho_scale")])
+            and frame["ortho_scale"] > 0 and isinstance(frame.get("views"), dict)
+            and all(frame["views"].get(v) == VIEWS[v] for v in views)):
+        raise ValueError("Expected review.py orthographic frame.json")
+    mode = "legacy" if legacy_rgb else "alpha"
+    rows, warnings = {}, []
+    if legacy_rgb:
+        warnings.append("Approximate RGB segmentation. Background-colored parts may be lost. Prefer --alpha.")
+    if len(views) < len(VIEWS):
+        warnings.append("Unscored views: " + ", ".join(v for v in VIEWS if v not in views))
+    for view in views:
+        ref = load_mask(masks / f"{view}.png")
+        a, b = [load_mask(d / f"{view}.png", mode) for d in (base, refined)]
+        if not a.w == a.h == b.w == b.h == frame["size"]:
+            raise ValueError(f"{view}: render dimensions do not match frame.json")
+        target, alignment = align(ref, a)
+        row = scores(iou(target, a), iou(target, b))
+        rows[view] = dict(**row, alignment=alignment, refined_box=b.box)
+        if row["delta"] < 0:
+            warnings.append(f"{view}: silhouette IoU decreased ({row['delta']:+.8f})")
+    a, b = [sum(row[k] for row in rows.values()) / len(rows) for k in ("base_iou", "refined_iou")]
+    return dict(**scores(a, b), views=rows, warnings=warnings, render_mode=mode,
+                inputs={k: str(d.resolve()) for k, d in (("masks", masks), ("base", base), ("refined", refined))},
+                method="Per view, center reference on base bounds and match longest side uniformly. "
+                       "Nearest pixel centers. Reuse this mask on refined. Equal mean of scored views.",
+                limitations=["Requires manually verified orthographic masks and matching pose and direction.",
+                             "Per-view fitting removes absolute scale and position of the base.",
+                             "Silhouette IoU does not measure depth, internal features or part contact. "
+                             "Pixel sampling can cause small changes."])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("masks", "base", "refined", "out"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--legacy-rgb", action="store_true", help="Estimate original Workbench RGB masks")
+    args = parser.parse_args()
+    try:
+        if args.out.suffix.lower() != ".json" or args.out.exists():
+            raise ValueError("--out must name a new .json file")
+        report = compare(args.masks, args.base, args.refined, args.legacy_rgb)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with args.out.open("x", encoding="utf-8") as stream:
+            json.dump(report, stream, indent=2, ensure_ascii=False, allow_nan=False)
+            stream.write("\n")
+    except (ValueError, OSError, zlib.error) as exc:
+        parser.error(str(exc))
+    print(args.out.resolve())
+
+
+if __name__ == "__main__":
+    main()

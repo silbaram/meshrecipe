@@ -1,0 +1,128 @@
+"""Small, local, durable records for Blender jobs and model snapshots."""
+from hashlib import file_digest
+import json
+from pathlib import Path
+import os
+import shutil
+import tempfile
+
+SCRIPTS = Path(__file__).resolve().parent
+SKILL = SCRIPTS.parent
+STAGES = ("base", "refined", "retry")
+VIEWS = ("front", "left", "right", "back", "angle", "roundtrip")
+
+
+def data_home():
+    """Keep assets separate from the installed skill, including symlink installs."""
+    override = os.environ.get("BLENDER_FOURVIEW_HOME")
+    if override:
+        return Path(override).expanduser().resolve()
+    # Continue established project libraries without moving them.
+    here = Path.cwd()
+    legacy = here / "library"
+    if (legacy / "index.html").is_file() and any((legacy / "items").glob("*-v*/manifest.json")):
+        return here
+    return Path.home() / ".blender-fourview"
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def atomic_text(path, body, *, replace=False):
+    """Publish only complete files. Existing receipts are kept unless recovering."""
+    if not replace and path.exists():
+        raise FileExistsError(path)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=".writing-", delete=False) as stream:
+        stream.write(body)
+        stream.flush()
+        os.fsync(stream.fileno())
+    src = Path(stream.name)
+    if replace:
+        src.replace(path)
+    elif os.name == "nt":
+        src.rename(path)
+    else:
+        os.link(src, path)
+        src.unlink()
+
+
+def write(path, data, *, replace=False):
+    atomic_text(path, json.dumps(data, ensure_ascii=False, indent=2,
+                               allow_nan=False) + "\n", replace=replace)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def copy(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with src.open("rb") as f, dst.open("xb") as out:
+        shutil.copyfileobj(f, out)
+    if digest(src) != digest(dst):
+        raise ValueError(f"파일 복사 검증 실패  {dst}")
+
+
+def file_in(folder, key):
+    path = (folder / key).resolve()
+    if not path.is_relative_to(folder.resolve()) or path == folder.resolve():
+        raise ValueError(f"작업 폴더 밖의 경로  {key}")
+    return path
+
+
+def verify(root, hashes):
+    if not isinstance(hashes, dict) or not hashes:
+        raise ValueError("검증 해시가 비어 있습니다.")
+    for name, expected in hashes.items():
+        if digest(file_in(root, name)) != expected:
+            raise ValueError(f"검증 후 변경된 파일  {root / name}")
+
+
+def checked_spec(job):
+    spec = read(job / "job.json")
+    verify(job, spec["references"])
+    if spec.get("inputs"):
+        verify(job, spec["inputs"])
+    return spec
+
+
+def result(job, stage):
+    if stage not in STAGES:
+        raise ValueError(f"잘못된 단계  {stage}")
+    receipt = read(job / stage / "result.json")
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("hashes"), dict):
+        raise ValueError(f"검증 기록 형식 오류  {stage}")
+    root = file_in(job / stage, receipt["run"])
+    spec = read(job / "job.json")
+    required = {"model.blend", "review/model.glb", "review/audit.json",
+                "review/frame.json", "handoff.md", "base.py" if stage == "base" else "refine.py"}
+    required.update(f"review/{view}.png" for view in VIEWS)
+    if stage != "base":
+        required.add("compare.html")
+        if spec.get("masks"):
+            required.add("silhouette.json")
+        # Pre-library jobs have no parent fingerprint. Keep their original import path.
+        base_record = job / "base" / "result.json"
+        parent = read(base_record)
+        parent_file = file_in(job / "base", parent["run"]) / "model.blend"
+        if ("reviewer" in spec or "base_sha256" in receipt) and (
+                not receipt.get("base_sha256") or receipt["base_sha256"] != digest(parent_file)):
+            raise ValueError("초안이 바뀌었거나 보강본의 초안 검증값이 누락됐습니다.")
+        if "base_receipt_sha256" in receipt and receipt["base_receipt_sha256"] != digest(base_record):
+            raise ValueError("현재 초안의 카메라 또는 검증 이력이 바뀌었습니다.")
+    for name in ("silhouette.json", "contacts.json", "locks.json", "reuse/model.blend", "reuse/parts.json"):
+        if (root / name).exists():
+            required.add(name)
+    if not required.issubset(receipt["hashes"]):
+        raise ValueError(f"필수 결과 해시 누락  {stage}")
+    verify(root, receipt["hashes"])
+    audit = read(root / "review" / "audit.json")
+    if not isinstance(audit, dict) or not isinstance(audit.get("roundtrip"), dict):
+        raise ValueError(f"완료되지 않은 GLB 검증  {stage}")
+    if (not audit["roundtrip"]["passed"] or audit["clipping_risk"]
+            or (audit.get("locks") and not audit["locks"]["passed"])):
+        raise ValueError(f"형상 검증 실패  {stage}")
+    return root, receipt["label"], audit

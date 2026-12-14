@@ -1,0 +1,177 @@
+"""Blender background smoke tests. Supply -- <new scratch directory>."""
+from array import array
+import json
+from pathlib import Path
+import sys
+
+import bpy
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "blender-fourview" / "scripts"
+sys.path.insert(0, str(ROOT))
+import review
+import geometry_check as qa
+
+
+def test_geometry():
+    def data(pts, idx):
+        return array("f", [c for p in pts for c in p]), array("i", idx)
+
+    p = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0.5, 0.5, 0.1)]
+    t = [0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]
+    bounds = review.bounds(p)
+    a = data(p, t)
+    # Split the center, change triangle order, cycle the first corner, and introduce float noise.
+    b = data(p + [(0.5000001, 0.5, 0.1)], [4, 3, 0, 3, 5, 2, 1, 2, 5, 4, 0, 1])
+    assert qa.same_geometry(a, b, bounds)
+    assert qa.same_geometry(b, a, bounds)
+    assert not qa.same_geometry(a, data(p[:-1] + [(0.4, 0.5, 0.1)], t), bounds)
+    assert not qa.same_geometry(a, data(p, [1, 0, 4] + t[3:]), bounds)
+    assert not qa.same_geometry(a, data(p, t[3:6] + t[3:]), bounds)
+    assert not qa.same_geometry(a, data(p, t[:-3]), bounds)
+    part = dict(name="Test", bounds=bounds, triangles=4)
+    summary = dict(meshes=[part], bounds=bounds, triangles=4)
+    result = review.compare(summary, summary, {"Test": a}, {"Test": data(p, [1, 0, 4] + t[3:])})
+    assert not result["passed"] and result["geometry_mismatched_parts"] == ["Test"]
+    assert result["triangle_delta"] == result["part_bounds_max_error"] == 0
+
+
+def save(path):
+    assert not path.exists()
+    assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=str(path))
+
+
+def cube(name, x):
+    bpy.ops.mesh.primitive_cube_add(location=(x, 0, 0))
+    obj = bpy.context.object
+    obj.name = name
+    obj.data.materials.append(bpy.data.materials.new(name))
+    return obj
+
+
+def make_fixtures(work):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    names = ["Vertex", "Face", "Effect", "Matrix", "Plain", "Shader", "Removed", "Hidden"]
+    objs = {name: cube(name, i * 3.0) for i, name in enumerate(names)}
+    objs["Effect"].modifiers.new("Round", "BEVEL").width = 0.1
+    hidden = bpy.data.collections.new("Part")
+    bpy.context.scene.collection.children.link(hidden)
+    hidden.objects.link(objs["Hidden"])
+    bpy.context.scene.collection.objects.unlink(objs["Hidden"])
+    save(work / "original.blend")
+    review.write_json(work / "locks.json", names + ["Added"])
+    objs["Vertex"].data.vertices[0].co.x += 0.1
+    objs["Face"].data.polygons[0].flip()
+    objs["Effect"].modifiers[0].width = 0.15
+    objs["Matrix"].location.y += 0.02
+    objs["Plain"].active_material.diffuse_color[0] = 0.2
+    nodes = objs["Shader"].active_material.node_tree.nodes
+    nodes.get("Principled BSDF").inputs["Roughness"].default_value = 0.17
+    objs["Removed"].name = "Added"
+    hidden.hide_render = True
+    bpy.context.view_layer.update()
+    save(work / "modified.blend")
+    objs["Vertex"].modifiers.new("ViewportOnly", "BEVEL").show_render = False
+    objs["Face"].modifiers.new("RenderOnly", "BEVEL").show_viewport = False
+    sub = objs["Matrix"].modifiers.new("Subdiv", "SUBSURF")
+    sub.levels, sub.render_levels = 1, 2
+    save(work / "mismatch.blend")
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    obj = cube("A", 0)
+    disabled = obj.modifiers.new("Dormant", "SUBSURF")
+    disabled.show_viewport = disabled.show_render = False
+    cube("B", 2.001)
+    cube("C", 5)
+    cube("D", -1.5)
+    save(work / "contact.blend")
+    review.write_json(work / "pairs.json", [
+        dict(a="A", b=b, tolerance=0.002) for b in ("B", "C", "D", "Unknown")
+    ])
+
+
+def run_review(work, blend, target, *args):
+    out = work / target
+    sys.argv = ["blender", "--", "--blend", str(work / blend), "--out", str(out),
+                "--size", "96", *map(str, args)]
+    review.main()
+    return json.loads((out / "audit.json").read_text(encoding="utf-8"))
+
+
+def test_locks(work):
+    try:
+        run_review(work, "modified.blend", "changed", "--baseline", work / "original.blend",
+                   "--locks", work / "locks.json")
+        raise AssertionError("Changed protected parts passed")
+    except RuntimeError as exc:
+        assert "Protected mesh mismatch" in str(exc)
+    locks = json.loads((work / "changed" / "audit.json").read_text(encoding="utf-8"))["locks"]
+    assert not locks["passed"] and locks["missing_baseline"] == ["Added"]
+    assert locks["missing_refined"] == ["Removed"]
+    fields = {row["name"]: row["fields"] for row in locks["changed"]}
+    for key, expected in {"Vertex": "vertices", "Face": "faces", "Effect": "evaluated_vertices",
+                          "Matrix": "world_transform", "Plain": "materials", "Shader": "materials",
+                          "Hidden": "visibility"}.items():
+        assert expected in fields[key], (key, fields)
+
+
+def test_modifiers(work):
+    try:
+        run_review(work, "mismatch.blend", "conflicts")
+        raise AssertionError("Modifier conflict passed")
+    except ValueError as exc:
+        for expected in ("Vertex / ViewportOnly", "Face / RenderOnly", "Matrix / Subdiv", "render_levels=2"):
+            assert expected in str(exc), exc
+    assert not (work / "conflicts").exists()
+
+
+def test_contacts(work):
+    audit = run_review(work, "contact.blend", "review", "--contacts", work / "pairs.json", "--alpha")
+    assert audit["roundtrip"]["passed"] and audit["roundtrip"]["geometry_checked_parts"] == 4
+    assert len(audit["warnings"]) == 3 and audit["locks"] is None
+    assert [p["status"] for p in audit["contacts"]] == ["near", "gap", "overlap", "missing"]
+    assert abs(audit["contacts"][0]["gap_estimate"] - 0.001) < 1e-6
+    for name in (*review.VIEWS, "roundtrip"):
+        png = work / "review" / (name + ".png")
+        assert png.read_bytes()[25] == 6
+        alpha = bpy.data.images.load(str(png)).pixels[3::4]
+        assert min(alpha) == 0 and max(alpha) > 0.99
+
+
+def test_winding_failure(work):
+    original = review.snapshot
+    count = 0
+
+    def inject():
+        nonlocal count
+        scene = original()
+        count += 1
+        if count == 2:
+            mesh = scene.objects["B"].data
+            mesh.polygons[0].flip()
+            mesh.update()
+        return scene
+
+    review.snapshot = inject
+    try:
+        run_review(work, "contact.blend", "winding")
+        raise AssertionError("Changed reimport winding passed")
+    except RuntimeError as exc:
+        assert "GLB round trip failed" in str(exc)
+    finally:
+        review.snapshot = original
+    result = json.loads((work / "winding" / "audit.json").read_text(encoding="utf-8"))["roundtrip"]
+    assert not result["passed"] and result["geometry_mismatched_parts"] == ["B"]
+    assert result["triangle_delta"] == result["part_bounds_max_error"] == 0
+
+
+if __name__ == "__main__":
+    assert bpy.app.background
+    output = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
+    output.mkdir()
+    test_geometry()
+    make_fixtures(output)
+    test_locks(output)
+    test_modifiers(output)
+    test_contacts(output)
+    test_winding_failure(output)
+    print("Geometry QA tests passed")

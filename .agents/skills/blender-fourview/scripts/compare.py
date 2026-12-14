@@ -1,0 +1,326 @@
+"""두 렌더 세트와 시안을 한 개의 오프라인 HTML로 묶는다. Python 3.10+."""
+
+import argparse
+import base64
+import html
+import json
+import struct
+from pathlib import Path
+from string import Template
+
+
+FACES = {"front": "정면", "left": "좌측면", "right": "우측면", "back": "후면"}
+VIEWS = {**FACES, "angle": "사선", "roundtrip": "GLB 재입력"}
+IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg"}
+
+
+def embed(path: Path, dimensions: tuple[int, int] | None = None) -> tuple[str, tuple[int, int] | None]:
+    """원본 바이트를 그대로 넣고 렌더 PNG의 가로·세로 크기를 확인한다."""
+    kind = IMAGE_TYPES.get(path.suffix.lower())
+    if not path.is_file():
+        raise ValueError(f"이미지 파일이 없습니다  {path}")
+    data = path.read_bytes()
+    size = None
+    if kind == "png" and data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR" and len(data) >= 33:
+        size = struct.unpack_from(">II", data, 16)
+        if 0 in size:
+            raise ValueError(f"이미지 크기를 확인해 주세요  {path}")
+        if dimensions and dimensions != size:
+            raise ValueError(f"렌더 크기가 다릅니다  {path}  {size}  필요 크기 {dimensions}")
+    elif kind != "jpeg" or not data.startswith(b"\xff\xd8\xff"):
+        raise ValueError(f"PNG 또는 JPEG 이미지를 확인해 주세요  {path}")
+    encoded = base64.b64encode(data).decode("ascii")
+    return f"data:image/{kind};base64,{encoded}", size
+
+
+def references(path: Path) -> dict[str, str]:
+    if not path.is_dir():
+        return {"sheet": embed(path)[0]}
+    files = [f for f in path.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_TYPES]
+    result = {}
+    for face in FACES:
+        matches = [f for f in files if f.stem.lower() == face]
+        if len(matches) != 1:
+            raise ValueError(f"{path} 폴더에 {face} 시안이 정확히 한 장 필요합니다")
+        result[face] = embed(matches[0])[0]
+    return result
+
+
+def read_audit(directory: Path) -> dict:
+    path = directory / "audit.json"
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(data, dict):
+            return data
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"검사 파일을 읽을 수 없습니다  {path}  {exc}") from exc
+    raise ValueError(f"검사 파일 형식을 확인해 주세요  {path}")
+
+
+def audit_table(audits: list[dict]) -> str:
+    if not any(audits):
+        return ""
+
+    def cell(audit, key):
+        if key == "roundtrip":
+            passed = (audit.get("roundtrip") or {}).get("passed")
+            if passed is True:
+                return '<td class="ok">통과</td>'
+            if passed is False:
+                return '<td class="warn">실패</td>'
+        elif key == "clipping_risk":
+            risks = audit.get(key)
+            if risks:
+                names = " · ".join(VIEWS.get(view, str(view)) for view in risks)
+                return f'<td class="warn">{html.escape(names)}</td>'
+            if risks == []:
+                return "<td>없음</td>"
+        else:
+            count = (audit.get("source") or {}).get(key)
+            if isinstance(count, int):
+                warn = count and key in {"non_manifold_edges", "degenerate_triangles"}
+                style = ' class="warn"' if warn else ""
+                return f"<td{style}>{count:,}</td>"
+        return "<td>—</td>"
+
+    rows = {
+        "objects": "오브젝트", "vertices": "정점", "triangles": "삼각형",
+        "non_manifold_edges": "비다양체 모서리", "boundary_edges": "경계 모서리",
+        "degenerate_triangles": "퇴화 삼각형", "clipping_risk": "잘림 가능성",
+        "roundtrip": "GLB 재입력",
+    }
+    body = "".join(
+        f'<tr><th scope="row">{name}</th>' + "".join(cell(a, key) for a in audits) + "</tr>"
+        for key, name in rows.items()
+    )
+    return ('<table><caption>검사 요약</caption><thead><tr><th>항목</th>'
+            f'<th>A</th><th>B</th></tr></thead><tbody>{body}</tbody></table>'
+            '<footer>GLB 재입력 검사는 경계 좌표와 삼각형 수를 비교합니다.</footer>')
+
+
+def build(args: argparse.Namespace) -> None:
+    if args.out.exists():
+        raise FileExistsError(f"이미 있는 출력 파일입니다  {args.out}")
+    if args.out.suffix.lower() not in (".html", ".htm"):
+        raise ValueError("출력 파일에 .html 확장자를 붙여 주세요")
+    directories = [args.base, args.refined]
+    names = [name for name in VIEWS if name != "roundtrip"]
+    if all((d / "roundtrip.png").is_file() for d in directories):
+        names.append("roundtrip")
+    images = {}
+    size = None
+    for view in names:
+        images[view] = []
+        for directory in directories:
+            url, size = embed(directory / f"{view}.png", size)
+            images[view].append(url)
+
+    audits = [read_audit(d) for d in directories]
+    frames = [a.get("frame") for a in audits]
+    warning = ""
+    if all(frames) and frames[0] != frames[1]:
+        warning = '<p class="warn">두 렌더의 카메라 설정이 달라 윤곽이 어긋날 수 있습니다.</p>'
+    data = {"images": images, "reference": references(args.reference), "views": VIEWS}
+    page = PAGE.substitute(
+        data=json.dumps(data, ensure_ascii=False).replace("<", "\\u003c"),
+        left=html.escape(args.labels[0]), right=html.escape(args.labels[1]),
+        audit=audit_table(audits), warning=warning,
+        width=size[0], height=size[1],
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("x", encoding="utf-8") as output:
+        output.write(page)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", type=Path, required=True, help="A 렌더 폴더")
+    parser.add_argument("--refined", type=Path, required=True, help="B 렌더 폴더")
+    parser.add_argument("--reference", type=Path, required=True, help="시안 한 장 또는 4면 이미지 폴더")
+    parser.add_argument("--out", type=Path, required=True, help="새 HTML 파일 경로")
+    parser.add_argument("--labels", nargs=2, metavar=("A", "B"), default=("High", "xHigh"))
+    args = parser.parse_args()
+    try:
+        build(args)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    print(args.out.resolve())
+
+
+PAGE = Template("""<!doctype html>
+<html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>4면 형상 비교 · $left / $right</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#363d44;--dim:#a7b1bd;--a:#c4ceff;--b:#8ae7c8}
+body{margin:auto;padding:clamp(12px,2.3vw,38px);max-width:1920px;background:#14171b;color:#edf2f6;font:14px/1.5 "Segoe UI","Malgun Gothic",sans-serif}
+header,nav,.bar,.pair,.controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+header,.bar,.pair{justify-content:space-between}
+header{gap:14px;margin-bottom:18px}
+h1{font-size:22px;margin:0;letter-spacing:-.7px}
+h2,caption{font-size:15px;font-weight:650;text-align:left;margin:0}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:#20252b;color:#dae1e9;border-radius:7px;cursor:pointer;padding:7px 12px}
+button:hover{background:#303840}
+button[aria-pressed=true]{background:#e3edef;color:#192227;border-color:transparent}
+:focus-visible{outline:3px solid #75cfff;outline-offset:2px}
+kbd{font:12px monospace;margin-right:7px;opacity:.7}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(310px,27vw,460px);align-items:start;gap:16px}
+section,aside,dialog{background:#1c2025;border:1px solid var(--line);border-radius:13px;min-width:0}
+section,aside{padding:14px}
+.pair{padding:12px 2px 10px;gap:12px;font-weight:600;overflow-wrap:anywhere}
+.pair span{max-width:47%}
+.pair b{margin-right:7px;color:var(--a)}
+.pair span+span b{color:var(--b)}
+.dim,footer,thead{color:var(--dim);font-size:13px}
+#stage{--cut:50%;position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:clamp(300px,calc(100vh - 245px),1100px);background:#111418;border-radius:6px;isolation:isolate}
+img{object-fit:contain;display:block;min-width:0;min-height:0;width:100%;height:100%}
+#stage img{grid-area:1/1}
+#stage:not(.side) img:first-child{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#stage:not(.side) img+img{clip-path:inset(0 0 0 var(--cut))}
+#stage.side{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+#stage.side img+img{grid-column:2}
+.side #divider,.side input{display:none}
+#divider{position:absolute;top:0;bottom:0;left:var(--cut);width:2px;background:white;box-shadow:0 0 4px #111;pointer-events:none;transform:translateX(-50%)}
+#divider:before{content:"‹  ›";display:grid;place-items:center;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:white;color:#15191d;box-shadow:0 1px 8px #0006;font:bold 21px/1 sans-serif;width:36px;height:36px}
+input{appearance:none;position:absolute;inset:0;background:transparent;cursor:ew-resize;width:100%;height:100%;margin:0;touch-action:pan-y}
+input::-webkit-slider-thumb{appearance:none;width:1px;height:100%;background:transparent}
+input::-moz-range-thumb{width:1px;height:100%;border:0;background:transparent}
+footer{margin-top:10px}
+#reference{height:clamp(150px,28vh,340px);background:#111418;border-radius:6px;margin:12px 0}
+#faces button{flex:1;padding:5px}
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums;table-layout:fixed;overflow-wrap:anywhere}
+caption{padding:20px 0 5px}
+th,td{padding:5px 0;border-bottom:1px solid var(--line);font-weight:400;text-align:right}
+th:first-child{width:39%;text-align:left}
+.ok{color:var(--b)}
+.warn{color:#ffc480}
+dialog{width:95vw;height:94vh;max-width:none;max-height:none;padding:16px}
+dialog::backdrop{background:#080a0de8}
+dialog img{margin-top:10px;height:calc(100% - 54px)}
+@media(max-width:950px){
+ main{grid-template-columns:1fr}
+ #stage{height:clamp(280px,64vh,700px)}
+ #stage.side{height:clamp(200px,56vw,570px)}
+ #reference{height:38vh}
+}
+@media(max-width:580px){
+ button{padding:7px 9px;font-size:13px}
+ kbd,.dim{display:none}
+ section,aside{padding:10px}
+ #stage{height:clamp(260px,100vw,60vh)}
+}
+</style>
+<header>
+ <h1>4면 형상 비교</h1>
+ <nav id="views" aria-label="비교 시점"></nav>
+</header>
+<main>
+ <section aria-label="렌더 비교">
+  <div class="bar">
+   <div class="controls">
+    <button id="wipe" aria-pressed="true">겹쳐 보기</button>
+    <button id="side" aria-pressed="false">나란히</button>
+   </div>
+   <span class="dim">$width × $height px</span>
+  </div>
+  $warning
+  <div class="pair"><span><b>A</b>$left</span><span><b>B</b>$right</span></div>
+  <div id="stage">
+   <img id="a" alt=""><img id="b" alt="">
+   <div id="divider"></div>
+   <input id="slider" type="range" min="0" max="100" value="50" aria-label="A와 B의 경계 위치">
+  </div>
+  <footer id="hint"></footer>
+ </section>
+ <aside>
+  <div class="bar"><h2 id="caption">시안</h2><button id="open">크게 보기</button></div>
+  <img id="reference" alt="">
+  <nav id="faces" aria-label="시안 시점"></nav>
+  $audit
+ </aside>
+</main>
+<dialog id="zoom" aria-labelledby="zoomCaption">
+ <div class="bar"><h2 id="zoomCaption">시안</h2><button id="close">닫기</button></div>
+ <img id="large" alt="">
+</dialog>
+<script type="application/json" id="data">$data</script>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const {images, reference, views} = JSON.parse(get("data").textContent);
+const names = Object.keys(images);
+const slider = get("slider");
+
+function buttons(group, keys, choose, shortcuts) {
+  keys.forEach((key, i) => {
+    const button = document.createElement("button");
+    button.dataset.key = key;
+    if (shortcuts) {
+      const kbd = document.createElement("kbd");
+      kbd.textContent = i + 1;
+      button.append(kbd);
+      button.setAttribute("aria-keyshortcuts", i + 1);
+    }
+    button.append(views[key]);
+    button.onclick = () => choose(key);
+    get(group).append(button);
+  });
+}
+function select(group, key) {
+  for (const button of get(group).children) {
+    button.setAttribute("aria-pressed", button.dataset.key === key);
+  }
+}
+function showReference(key) {
+  select("faces", key);
+  const caption = key === "sheet" ? "원본 시안" : "시안 · " + views[key];
+  get("caption").textContent = get("zoomCaption").textContent = caption;
+  for (const id of ["reference", "large"]) {
+    get(id).src = reference[key];
+    get(id).alt = caption;
+  }
+}
+function showView(key) {
+  select("views", key);
+  ["a", "b"].forEach((id, i) => {
+    get(id).src = images[key][i];
+    get(id).alt = id.toUpperCase() + " · " + views[key];
+  });
+  if (reference[key]) showReference(key);
+}
+function mode(side) {
+  get("stage").classList.toggle("side", side);
+  get("wipe").setAttribute("aria-pressed", !side);
+  get("side").setAttribute("aria-pressed", side);
+  get("hint").textContent = "숫자 1–" + names.length + "로 시점 전환" +
+    (side ? "" : "  ·  경계를 끌거나 선택 후 방향키로 조절");
+}
+function move() {
+  get("stage").style.setProperty("--cut", slider.value + "%");
+  slider.setAttribute("aria-valuetext", "A " + slider.value + "% · B " + (100 - slider.value) + "%");
+}
+slider.oninput = move;
+get("wipe").onclick = () => mode(false);
+get("side").onclick = () => mode(true);
+get("open").onclick = () => get("zoom").showModal();
+get("close").onclick = () => get("zoom").close();
+document.addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || get("zoom").open) return;
+  const key = names[Number(event.key) - 1];
+  if (key) showView(key);
+});
+buttons("views", names, showView, true);
+if (reference.sheet) showReference("sheet");
+else buttons("faces", Object.keys(reference), showReference, false);
+showView("front");
+mode(false);
+move();
+</script></html>""")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,127 @@
+"""Run with python -B test_silhouette.py. Fixtures contain synthetic silhouettes."""
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+import zlib
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / ".agents" / "skills" / "blender-fourview" / "scripts"))
+import silhouette as s
+
+
+def write_png(path, size, pixel, mode=6):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    w, h = size
+    content = b"".join(b"\0" + b"".join(pixel(x, y) for x in range(w)) for y in range(h))
+    header = struct.pack(">IIBBBBB", w, h, 8, mode, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                     + chunk(b"IDAT", zlib.compress(content)) + chunk(b"IEND", b""))
+
+
+def rectangle(path, xywh=(4, 4, 4, 4), mode=6, size=(12, 12), color=None):
+    x, y, w, h = xywh
+    colors = color or {0: (b"\0", b"\xff"), 2: (b"\0"*3, b"\xff"*3),
+                       4: (b"\x80\x7f", b"\x80\x80"),
+                       6: (b"\xaa\xbb\xcc\0", b"\x31\x42\x53\xff")}[mode]
+    write_png(path, size, lambda i, j: colors[x <= i < x+w and y <= j < y+h], mode)
+
+
+class SilhouetteTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.dirs = self.ref, self.a, self.b = [self.root / d for d in ("ref", "a", "b")]
+        self.frame = dict(size=12, center=[0, 0, 0], views=s.VIEWS, ortho_scale=2)
+        for directory in self.dirs:
+            directory.mkdir()
+            if directory != self.ref:
+                (directory / "frame.json").write_text(json.dumps(self.frame), encoding="utf-8")
+            rectangle(directory / "front.png", mode=0 if directory == self.ref else 6)
+
+    def test_opaque_and_alpha_masks(self):
+        for mode in (0, 2, 4, 6):
+            rectangle(self.ref / "front.png", mode=mode)
+            report = s.compare(*self.dirs)
+            self.assertEqual((report["base_iou"], report["refined_iou"], report["delta"]), (1, 1, 0))
+            self.assertEqual(list(report["views"]), ["front"])
+
+    def test_no_independent_refit(self):
+        rectangle(self.ref / "front.png", (1, 6, 2, 2), mode=0, size=(6, 10))
+        rectangle(self.b / "front.png", (5, 4, 4, 4))
+        row = s.compare(*self.dirs)["views"]["front"]
+        self.assertEqual(row["alignment"]["scale"], 2)
+        self.assertEqual(row["base_iou"], 1)
+        self.assertEqual(row["refined_iou"], 12/20)
+        self.assertAlmostEqual(row["delta"], -0.4)
+
+    def test_preserves_aspect_and_rewards_improvement(self):
+        rectangle(self.ref / "front.png", (4, 4, 4, 2), mode=0)
+        rectangle(self.b / "front.png", (4, 5, 4, 2))
+        report = s.compare(*self.dirs)
+        self.assertEqual((report["base_iou"], report["refined_iou"], report["delta"]), (0.5, 1, 0.5))
+
+    def test_aggregate_regression(self):
+        for name in ("left", "right", "back"):
+            for directory in self.dirs:
+                rectangle(directory / (name + ".png"))
+        rectangle(self.b / "right.png", (6, 4, 4, 4))
+        report = s.compare(*self.dirs)
+        self.assertAlmostEqual(report["refined_iou"], (3 + 1/3)/4)
+        self.assertEqual(len(report["warnings"]), 1)
+        self.assertIn("right", report["warnings"][0])
+
+    def test_unclear_reference_or_missing(self):
+        file = self.ref / "front.png"
+        for color in ((b"\0", b"\xfe"), (b"\xff", b"\0"), (b"\0", b"\0")):
+            rectangle(file, mode=0, color=color)
+            with self.assertRaises(ValueError):
+                s.compare(*self.dirs)
+        file.rename(self.ref / "angle.png")
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            s.compare(*self.dirs)
+
+    def test_frame_mismatch_or_clip(self):
+        rectangle(self.b / "front.png", (0, 4, 4, 4))
+        with self.assertRaisesRegex(ValueError, "edge"):
+            s.compare(*self.dirs)
+        rectangle(self.b / "front.png", size=(12, 13))
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            s.compare(*self.dirs)
+        self.frame["center"][1] = 0.1
+        (self.b / "frame.json").write_text(json.dumps(self.frame), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Different frame"):
+            s.compare(*self.dirs)
+
+    def test_legacy_is_explicit(self):
+        for directory in (self.a, self.b):
+            rectangle(directory / "front.png", mode=2, color=(b"CLU", b"\x80"*3))
+        with self.assertRaisesRegex(ValueError, "--alpha"):
+            s.compare(*self.dirs)
+        report = s.compare(*self.dirs, legacy_rgb=True)
+        self.assertEqual(report["refined_iou"], 1)
+        self.assertIn("Approximate", report["warnings"][0])
+        rectangle(self.b / "front.png", mode=2, color=(b"CLU", b"HLU"))
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            s.compare(*self.dirs, legacy_rgb=True)
+        rectangle(self.b / "front.png", mode=2)
+        with self.assertRaisesRegex(ValueError, "background"):
+            s.compare(*self.dirs, legacy_rgb=True)
+
+    def test_cli_new_file_only(self):
+        out = self.root / "results" / "silhouette.json"
+        cmd = [sys.executable, "-B", s.__file__, "--masks", self.ref, "--base", self.a,
+               "--refined", self.b, "--out", out]
+        subprocess.run(cmd, check=True, capture_output=True)
+        data = out.read_bytes()
+        self.assertEqual(json.loads(data)["base_iou"], 1)
+        self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+        self.assertEqual(out.read_bytes(), data)
+
+
+if __name__ == "__main__":
+    unittest.main()

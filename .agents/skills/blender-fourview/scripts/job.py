@@ -1,0 +1,394 @@
+"""Codex delegates modeling. This runner manages reusable sources, Blender and QA."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+from tempfile import TemporaryDirectory, mkdtemp
+
+import library
+import quality_gate
+from records import (SCRIPTS, SKILL, data_home, STAGES, checked_spec, copy, digest, file_in, read,
+                     result, write)
+
+AGENTS = SKILL / "roles"
+ROUTES = {"simple": ("prop_light", "prop_medium"), "precision": ("precision_high", "precision_xhigh")}
+LABEL = {"low": "Light", "medium": "Medium", "high": "High", "xhigh": "xHigh"}
+VIEWS = ("front", "left", "right", "back")
+
+
+def role(name):
+    data = tomllib.loads((AGENTS / (name + ".toml")).read_text(encoding="utf-8-sig"))
+    effort = data["model_reasoning_effort"]
+    if data["name"] != name or not data["developer_instructions"].strip() or effort not in LABEL:
+        raise ValueError(f"에이전트 설정을 확인하세요  {name}")
+    return {"name": name, "effort": effort, "label": LABEL[effort]}
+
+
+def start(args):
+    job = args.job
+    root = args.library.resolve()
+    agents = [role(n) for n in ROUTES[args.route]]
+    analyst = role("analyze_medium" if args.route == "simple" else "analyze_high")
+    reviewer = role("qa_medium" if args.route == "simple" else "qa_high")
+    if (args.part or args.from_code) and not args.reuse:
+        raise ValueError("--part와 --from-code에는 --reuse ID가 필요합니다.")
+    if args.part and args.from_code:
+        raise ValueError("부품 가져오기와 코드 복제 중 하나를 선택하세요.")
+    selected = library.read_entry(root, args.reuse) if args.reuse else None
+    mode = "code" if args.from_code else "parts" if args.part else "model"
+    if selected and set(args.part) - set(selected["parts"]):
+        raise ValueError(f"없는 부품  {sorted(set(args.part)-set(selected['parts']))}")
+    fallback = not (args.reference or args.views)
+    if fallback:
+        if not selected:
+            raise ValueError("원화 또는 재사용할 모델을 지정하세요.")
+        args.reference = library.item_dir(root, args.reuse) / "angle.png"
+    sources = args.views or [args.reference]
+    for src in sources:
+        with src.open("rb") as stream:
+            head = stream.read(24)
+        suffix = src.suffix.lower()
+        if not ((suffix == ".png" and head.startswith(b"\x89PNG\r\n\x1a\n")) or
+                (suffix in (".jpg", ".jpeg") and head.startswith(b"\xff\xd8\xff"))):
+            raise ValueError(f"PNG 또는 JPEG 원화가 필요합니다  {src}")
+    masks = []
+    if args.masks:
+        masks = [args.masks / (v + ".png") for v in VIEWS if (args.masks / (v + ".png")).is_file()]
+        if not masks:
+            raise ValueError("마스크 폴더에서 front, left, right, back PNG를 찾지 못했습니다.")
+    title = args.title or job.name
+    family = library.slug(args.family or (selected["family"] if selected and not args.part else job.name))
+    tags = args.tag or (selected["tags"] if selected and not args.part else [])
+    query = " ".join([title, family, args.reason, *tags])
+    hits = [] if args.fresh else library.search(root, query)
+    job.mkdir(parents=True, exist_ok=False)
+    refs = {}
+    for name, src in zip(VIEWS if args.views else ["sheet"], sources):
+        path = Path("reference") / (name + src.suffix.lower())
+        copy(src, job / path)
+        refs[path.as_posix()] = digest(job / path)
+    for stage in STAGES:
+        (job / stage).mkdir()
+    for mask in masks:
+        copy(mask, job / "masks" / mask.name)
+    reuse = library.seed(root, job, selected, mode, args.part) if selected else None
+    inputs = {p.relative_to(job).as_posix(): digest(p)
+              for directory in ("masks", "base/reuse", "source")
+              for p in (job / directory).glob("*") if p.is_file()}
+    spec = dict(route=args.route, reason=args.reason, agents=agents, analyst=analyst, reviewer=reviewer, references=refs,
+                reference="reference" if args.views else next(iter(refs)),
+                reference_kind="library_preview" if fallback else "provided",
+                family=family, title=title, tags=tags, description=args.description or args.reason,
+                inputs=inputs, masks=bool(masks), reuse=reuse, library=str(root),
+                fresh=args.fresh, save_library=not args.no_library,
+                matches=[m["id"] for m in hits])
+    write(job / "job.json", spec)
+    print(job)
+    print(json.dumps(spec, ensure_ascii=False, indent=2))
+
+
+def blender_exe():
+    override = os.environ.get("BLENDER_EXE")
+    if override:
+        executable = Path(override).expanduser().resolve(strict=True)
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise ValueError(f"BLENDER_EXE 실행 파일을 확인하세요  {executable}")
+        return str(executable)
+    if command := shutil.which("blender"):
+        return command
+    if sys.platform == "darwin":
+        app = Path("/Applications/Blender.app/Contents/MacOS/Blender")
+        if app.is_file():
+            return str(app)
+    if os.name == "nt":
+        installs = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation"
+        if choices := sorted(installs.glob("Blender */blender.exe")):
+            return str(choices[-1])
+    raise FileNotFoundError("Blender 실행 파일 경로를 환경 변수 BLENDER_EXE로 지정하세요.")
+
+
+def invoke(exe, script, args, directory, log):
+    cmd = [exe, "--background", "--factory-startup", "--disable-autoexec",
+           "--python-exit-code", "1", "--python", str(script), "--", *map(str, args)]
+    with log.open("xb") as stream:
+        code = subprocess.run(cmd, cwd=directory, stdout=stream, stderr=subprocess.STDOUT).returncode
+    if code:
+        raise ValueError(f"Blender 실행이 중단되었습니다  {log}\n" +
+                         log.read_bytes()[-1400:].decode("utf-8", errors="replace"))
+
+
+def prior_checks(work, name, supplied):
+    """Recover only inputs whose own hashes still match a completed attempt."""
+    receipt = work / "result.json"
+    if not receipt.exists():
+        return None
+    try:
+        prior = read(receipt)
+        if name not in prior["hashes"]:
+            return None
+        source = file_in(work, prior["run"]) / name
+        if digest(source) == prior["hashes"][name]:
+            return source
+    except (OSError, TypeError, KeyError, ValueError):
+        if not any(work.glob("v*/" + name)):
+            return None
+    if not supplied:
+        raise ValueError(f"복구 중 {name} 원본을 확인할 수 없습니다. 검사 목록을 다시 지정하세요.")
+    return None
+
+
+def run(args):
+    job, stage = args.job, args.stage
+    spec = checked_spec(job)
+    work = job / stage
+    is_base = stage == "base"
+    agent = spec["agents"][0 if is_base else 1]
+    if args.executed_as != "local" and args.executed_as != agent["effort"]:
+        raise ValueError("요청한 에이전트의 추론 설정이 계획과 다릅니다.")
+    label = agent["label"] if args.executed_as != "local" else f"직접 실행 ({stage})"
+    if stage == "retry":
+        label += " · 재보강"
+    record = work / "result.json"
+    if (job / "final").exists():
+        raise ValueError("이미 최종본이 있습니다. 라이브러리로 새 버전을 만드세요.")
+    if record.exists():
+        try:
+            result(job, stage)
+        except (ValueError, KeyError, OSError, TypeError) as err:
+            if not args.recover:
+                raise ValueError(f"손상된 검증 기록입니다. --recover로 새 버전을 만드세요. {err}")
+        else:
+            raise ValueError("성공한 단계는 그대로 두고 새 단계나 작업으로 진행하세요.")
+    if stage == "retry" and not (job / "refined" / "result.json").exists():
+        raise ValueError("첫 번째 보강을 먼저 실행하세요.")
+    if not is_base:
+        base, base_label, base_audit = result(job, "base")
+    script = "base.py" if is_base else "refine.py"
+    required = [work / script, work / "handoff.md"]
+    if any(not p.is_file() or not p.stat().st_size for p in required):
+        raise ValueError(f"{work} 폴더에 {script}와 handoff.md가 필요합니다.")
+    if is_base and (args.locks or args.lock) and (spec.get("reuse") or {}).get("mode") not in ("model", "parts"):
+        raise ValueError("초안 단계 잠금은 원본 모델이나 부품을 복사할 때 사용하세요.")
+    former_locks = prior_checks(work, "locks.json", args.locks or args.lock)
+    former_contacts = prior_checks(work, "contacts.json", args.contacts)
+    exe = blender_exe()
+    i = 1
+    while (work / f"v{i:02d}").exists():
+        i += 1
+    target = work / f"v{i:02d}"
+    target.mkdir()
+    if record.exists():
+        copy(record, target / "previous-result.json")
+    for path in required:
+        copy(path, target / path.name)
+    if is_base:
+        for key in spec.get("inputs", {}):
+            if key.startswith("base/reuse/"):
+                copy(job / key, target / key.removeprefix("base/"))
+    blend = target / "model.blend"
+    review = target / "review"
+    review_args = (["--size", args.size, "--padding", args.padding] if is_base
+                   else ["--frame", base / "review" / "frame.json"])
+    if spec.get("masks"):
+        review_args.append("--alpha")
+    # Inherit earlier locks without allowing a later candidate to silently drop any.
+    locked = read(former_locks) if former_locks else []
+    if not is_base:
+        previous_root = result(job, "refined")[0] if stage == "retry" else base
+        if (previous_root / "locks.json").is_file():
+            locked.extend(read(previous_root / "locks.json"))
+    if args.locks:
+        names = read(args.locks)
+        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+            raise ValueError("잠금 파일은 비어 있지 않은 오브젝트 이름 배열이어야 합니다.")
+        locked.extend(names)
+    locked.extend(args.lock)
+    if locked:
+        write(target / "locks.json", sorted(set(locked)))
+        baseline = work / "reuse" / "model.blend" if is_base else base / "model.blend"
+        review_args += ["--baseline", baseline, "--locks", target / "locks.json"]
+    contact_file = args.contacts or former_contacts
+    if not is_base and not contact_file:
+        if (previous_root / "contacts.json").is_file():
+            contact_file = previous_root / "contacts.json"
+    if contact_file:
+        copy(contact_file, target / "contacts.json")
+        review_args += ["--contacts", target / "contacts.json"]
+    if is_base:
+        invoke(exe, target / script, ["--out", blend], target, target / "build.log")
+        for key, expected in spec.get("inputs", {}).items():
+            if key.startswith("base/reuse/") and digest(target / key.removeprefix("base/")) != expected:
+                raise ValueError(f"재사용한 입력이 실행 중 변경됐습니다  {key}")
+    else:
+        # A script saving to its input must never destroy the verified base.
+        with TemporaryDirectory(prefix=".working-", dir=target) as scratch:
+            source = Path(scratch) / "model.blend"
+            copy(base / "model.blend", source)
+            invoke(exe, target / script, ["--base", source, "--out", blend], target, target / "build.log")
+            if digest(source) != digest(base / "model.blend"):
+                raise ValueError("보강 코드가 --base 입력을 수정했습니다. --out 경로에만 저장하세요.")
+    invoke(exe, SCRIPTS / "review.py", ["--blend", blend, "--out", review, *review_args],
+           target, target / "review.log")
+    audit = read(review / "audit.json")
+    if (not audit["roundtrip"]["passed"] or audit["clipping_risk"]
+            or (audit.get("locks") and not audit["locks"]["passed"])):
+        raise ValueError(f"형상, GLB 또는 카메라 범위를 확인하세요  {review}")
+    if not is_base:
+        result(job, "base")
+        if audit["frame"] != base_audit["frame"]:
+            raise ValueError("두 검증 장면의 카메라가 다릅니다.")
+        if spec.get("masks"):
+            subprocess.run([sys.executable, "-B", str(SCRIPTS / "silhouette.py"), "--base", str(base / "review"),
+                            "--refined", str(review), "--masks", str(job / "masks"),
+                            "--out", str(target / "silhouette.json")], check=True)
+        subprocess.run([sys.executable, "-B", str(SCRIPTS / "compare.py"), "--base", str(base / "review"),
+                        "--refined", str(review), "--reference", str(job / spec["reference"]),
+                        "--labels", base_label, label, "--out", str(target / "compare.html")], check=True)
+    checked_spec(job)
+    files = [p for p in target.rglob("*") if p.is_file() and p.suffix in
+             {".blend", ".glb", ".png", ".md", ".html", ".py", ".json"}]
+    hashes = {p.relative_to(target).as_posix(): digest(p) for p in files}
+    write(record, dict(run=target.name, label=label, requested=args.executed_as, hashes=hashes,
+                       base_sha256=None if is_base else digest(base / "model.blend"),
+                       base_receipt_sha256=None if is_base else digest(job / "base" / "result.json")),
+          replace=args.recover)
+    print(target)
+    print(json.dumps({k: v for k, v in audit["source"].items() if k != "meshes"}, ensure_ascii=False))
+    print(audit["warnings"])
+
+
+def finish(args):
+    job = args.job
+    spec = checked_spec(job)
+    versions, skipped = quality_gate.collect(job)
+    evidence = quality_gate.evidence(job, versions, skipped)
+    reviewer, warnings = quality_gate.decide(args, versions, evidence)
+    pick, label, audit = versions[args.choose]
+    comparison = pick if args.choose != "base" else next(
+        (versions[s][0] for s in ("retry", "refined") if s in versions), None)
+    reuse = spec.get("reuse")
+    source = (" · ".join([reuse["id"], reuse["mode"], ", ".join(reuse["parts"])]).strip(" ·")
+              if reuse else "라이브러리 원본 미사용")
+    entries = [f"# {spec.get('title', job.name)}", "", f"**{label} 채택**  ·  {args.why}", "",
+               f"작업 경로  {spec['route']}  ·  {spec['reason']}", f"제작 출발점  {source}",
+               f"검수  {reviewer}", "",
+               "| 단계 | 실행 | 메시 | 삼각형 | 비다양체 모서리 | 퇴화 삼각형 | 전체 경계 오차 | 부품 최대 오차 |",
+               "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for name, (path, tag, record) in versions.items():
+        mesh, rt = record["source"], record["roundtrip"]
+        entries.append(f"| {name} | {tag} | {mesh['objects']:,} | {mesh['triangles']:,} | "
+                       f"{mesh['non_manifold_edges']:,} | {mesh['degenerate_triangles']:,} | "
+                       f"{rt['bounds_max_error']:.5g} | {rt.get('part_bounds_max_error', '미측정')} |")
+    entries += ["", "## 시안과 대조한 결과", "", args.visual, "", "## 확인 범위", "",
+                "각 GLB를 Blender로 다시 불러와 부품 이름, 삼각형 수와 경계 좌표를 비교했다.",
+                f"채택본에서 삼각형 형상을 대조한 부품 수  {audit['roundtrip'].get('geometry_checked_parts','미측정')}",
+                f"잠금 검사  {(audit.get('locks') or {}).get('checked', 0)}개",
+                f"접합부 검사  {len(audit.get('contacts', []))}쌍", "", args.limits]
+    if spec.get("reference_kind") == "library_preview":
+        entries += ["", "기준 이미지는 재사용한 버전의 사선 렌더다. 별도 원화와의 유사도는 측정하지 않았다."]
+    if comparison:
+        entries += ["", "[전후 비교](compare.html)"]
+        if (comparison / "silhouette.json").exists():
+            scores = read(comparison / "silhouette.json")
+            entries += ["", f"입력 마스크 기준 평균 IoU  {scores['base_iou']:.2%} → "
+                        f"{scores['refined_iou']:.2%} · [시점별 수치](silhouette.json)"]
+    else:
+        entries += ["", "검증에 성공한 보강본이 없어 초안만 채택했다. 전후 비교는 생략했다."]
+    for s, reason in skipped.items():
+        entries += ["", f"제외한 단계  {s} · {reason}"]
+    if warnings:
+        entries += ["", " · ".join(warnings), "", args.accept_warning]
+    entries += ["", "[검증 수치](audit.json)", "", f"채택 폴더  {pick.relative_to(job).as_posix()}", ""]
+    final = job / "final"
+    if final.exists() or final.is_symlink():
+        raise FileExistsError(f"최종 폴더가 이미 있습니다  {final}")
+    dst = Path(mkdtemp(prefix=".prepare-", dir=job)).resolve()
+    if dst.parent != job or final.parent != job:
+        raise ValueError("출력 디렉터리의 상위 경로를 확인하세요.")
+    paths = [pick / "model.blend", pick / "review" / "model.glb", pick / "review" / "audit.json",
+             pick / "review" / "angle.png"]
+    if comparison:
+        paths += [comparison / f for f in ("compare.html","silhouette.json") if (comparison / f).is_file()]
+    for path in paths:
+        copy(path, dst / path.name)
+    write(dst / "selection.json", dict(stage=args.choose, reviewer=reviewer, evidence=evidence,
+                                       accepted_warnings=warnings, reason=args.why))
+    (dst / "report.md").write_text("\n".join(entries), encoding="utf-8")
+    dst.rename(final)
+    print(final)
+    if spec.get("save_library", False) and not args.no_library:
+        try:
+            print("라이브러리 등록", library.register(Path(spec["library"]), job))
+        except (OSError, KeyError, ValueError) as err:
+            raise ValueError(f"최종본 저장 완료. 등록만 library.py register --job 으로 재시도하세요  {err}") from err
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("doctor", help="Check Blender and bundled roles without writing files.")
+    for name, func in (("start", start), ("run", run), ("inspect", None), ("finish", finish)):
+        p = commands.add_parser(name)
+        p.set_defaults(action=func)
+        p.add_argument("--job", type=Path, required=True)
+        if name == "start":
+            src = p.add_mutually_exclusive_group()
+            src.add_argument("--reference", type=Path)
+            src.add_argument("--views", type=Path, nargs=4, metavar=tuple(VIEWS))
+            p.add_argument("--route", choices=ROUTES, required=True)
+            p.add_argument("--reason", required=True)
+            for key in ("family","title","description"):
+                p.add_argument("--" + key)
+            p.add_argument("--tag", action="append")
+            p.add_argument("--library", type=Path, default=library.ROOT)
+            p.add_argument("--no-library", action="store_true")
+            reuse = p.add_mutually_exclusive_group()
+            reuse.add_argument("--reuse", metavar="ID")
+            reuse.add_argument("--fresh", action="store_true")
+            p.add_argument("--part", action="append", default=[])
+            p.add_argument("--from-code", action="store_true")
+            p.add_argument("--masks", type=Path)
+        elif name == "run":
+            p.add_argument("--stage", choices=STAGES, required=True)
+            p.add_argument("--executed-as", choices=[*LABEL, "local"], required=True)
+            p.add_argument("--size", type=int, default=960)
+            p.add_argument("--padding", type=float, default=1.1)
+            p.add_argument("--recover", action="store_true")
+            p.add_argument("--lock", action="append", default=[])
+            for key in ("locks", "contacts"):
+                p.add_argument("--" + key, type=Path)
+        elif name == "finish":
+            p.add_argument("--choose", choices=[*STAGES,"auto"], default="auto")
+            for key in ("why", "visual", "limits", "accept-warning"):
+                p.add_argument("--" + key)
+            p.add_argument("--assessment", type=Path)
+            p.add_argument("--no-library", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.command == "doctor":
+            roles = [role(name) for name in ("analyze_medium", *ROUTES["simple"], "qa_medium",
+                                             "analyze_high", *ROUTES["precision"], "qa_high")]
+            print(json.dumps(dict(blender=blender_exe(), python=sys.version.split()[0],
+                                  skill=str(SKILL), runs=str(data_home() / "runs"),
+                                  library=str(library.ROOT), roles=roles),
+                             ensure_ascii=False, indent=2))
+            return
+        args.job = args.job.resolve()
+        if args.action:
+            args.action(args)
+        else:
+            checked_spec(args.job)
+            print(json.dumps(quality_gate.evidence(args.job, *quality_gate.collect(args.job)),
+                             ensure_ascii=False, indent=2))
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as err:
+        parser.error(str(err))
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32" and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
+    main()

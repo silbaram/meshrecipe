@@ -1,0 +1,14 @@
+# User assets, rendered comparisons and local agent settings
+/library/
+/runs/
+/runs-test-*/
+/.blender-fourview/
+/.codex/
+*.blend*
+*.glb
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+.DS_Store

@@ -1,0 +1,163 @@
+"""Offline workflow regressions. Every job and library is disposable."""
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/blender-fourview/scripts"))
+import job
+import library
+import quality_gate as gate
+from records import VIEWS, digest, read, write, result
+
+
+class PipelineTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.collection = self.root / "library"
+        self.path = self.root / "job"
+        self.path.mkdir()
+        self.spec = dict(family="case", route="precision", reason="test", title="Case",
+                         library=str(self.collection), agents=[dict(effort="high"), dict(effort="xhigh")],
+                         reviewer=dict(name="qa_high"), references={"art.png": self.put(self.path/"art.png")})
+        write(self.path / "job.json", self.spec)
+        self.base = self.build("base")
+        self.refined = self.build("refined")
+        self.args = SimpleNamespace(job=self.path, choose="auto", assessment=None, no_library=True,
+                                    accept_warning=None, why="test", visual="test", limits="test")
+
+    @staticmethod
+    def put(path, text="data"):
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(text, encoding="utf-8")
+        return digest(path)
+
+    def build(self, stage):
+        run = self.path / stage / "v01"
+        inputs = ["model.blend", "review/model.glb", "review/frame.json", "handoff.md"]
+        inputs += [f"review/{name}.png" for name in VIEWS]
+        inputs += ["base.py"] if stage == "base" else ["refine.py","compare.html"]
+        for file in inputs:
+            self.put(run/file, stage + "/" + file)
+        write(run/"review/audit.json", dict(
+            source=dict(objects=1, triangles=12, degenerate_triangles=0,
+                        non_manifold_edges=0, meshes=[dict(name="Panel")]),
+            roundtrip=dict(passed=True, bounds_max_error=0, part_bounds_max_error=0),
+            clipping_risk=[], locks=None, warnings=[]))
+        rec = dict(label=stage, run="v01", hashes={
+            p.relative_to(run).as_posix(): digest(p) for p in run.rglob("*") if p.is_file()})
+        if stage != "base":
+            rec.update(base_sha256=digest(self.base/"model.blend"),
+                       base_receipt_sha256=digest(self.base.parent/"result.json"))
+        write(run.parent/"result.json", rec)
+        return run
+
+    def verdict(self, **changes):
+        evidence = gate.evidence(self.path, *gate.collect(self.path))
+        record = dict(evidence=evidence["evidence"], decision="refined", reviewer="qa_high",
+                      views=list(VIEWS), why="a", visual="b", limits="c")
+        record.update(changes)
+        write(self.path/"assessment.json", record, replace=True)
+
+    def test_rejects_invalid_view_confirmation_and_route(self):
+        for invalid in [dict(views=dict.fromkeys(VIEWS,False)), dict(views=list(VIEWS)[:-1]),
+                        dict(reviewer="qa_medium"), dict(evidence="stale")]:
+            with self.subTest(invalid=invalid):
+                self.verdict(**invalid)
+                with self.assertRaises(ValueError):
+                    job.finish(self.args)
+                self.assertFalse((self.path/"final").exists())
+
+    def test_six_images_are_part_of_receipt(self):
+        rec = self.refined.parent/"result.json"
+        data = read(rec)
+        data["hashes"].pop("review/back.png")
+        write(rec, data, replace=True)
+        self.assertIn("refined", gate.collect(self.path)[1])
+
+    def test_unrecorded_silhouette_invalidates_candidate(self):
+        self.verdict()
+        write(self.refined/"silhouette.json", dict(base_iou=0.2,refined_iou=1,delta=0.8,warnings=[]))
+        self.assertIn("refined", gate.collect(self.path)[1])
+        with self.assertRaises(ValueError):
+            job.finish(self.args)
+
+    def test_missing_or_stale_parent_is_not_storable(self):
+        self.verdict()
+        job.finish(self.args)
+        receipt = self.refined.parent/"result.json"
+        data = read(receipt)
+        for parent in ["stale",None]:
+            data["base_sha256"] = parent
+            write(receipt, data, replace=True)
+            with self.assertRaises(ValueError):
+                result(self.path, "refined")
+            with self.assertRaises(ValueError):
+                library.register(self.collection, self.path)
+
+    def test_corrupt_spare_does_not_block_valid_candidate(self):
+        extra=self.build("retry")
+        self.put(extra/"review/angle.png", "broken")
+        self.verdict()
+        job.finish(self.args)
+        self.assertEqual(read(self.path/"final/selection.json")["stage"], "refined")
+        self.assertIn("retry", (self.path/"final/report.md").read_text(encoding="utf-8"))
+
+    def test_manual_recovery_requires_explanation(self):
+        self.put(self.refined/"model.blend","broken")
+        self.verdict(decision="base")
+        with self.assertRaises(ValueError):
+            job.finish(self.args)
+        self.args.choose = "base"
+        job.finish(self.args)
+        self.assertFalse((self.path/"final/compare.html").exists())
+
+    def test_isolated_copy_protects_verified_base(self):
+        for file in ["handoff.md","refine.py"]:
+            self.put(self.path/"retry"/file)
+        self.args.stage="retry"
+        self.args.recover=False
+        self.args.executed_as="local"
+        self.args.lock=[]
+        self.args.contacts=self.args.locks=None
+        def overwrite(exe, script, args, directory, log):
+            path=args[args.index("--base")+1]
+            self.assertNotEqual(path,self.base/"model.blend")
+            self.put(path,"accident")
+        with patch.object(job,"blender_exe",return_value="blender"), patch.object(job,"invoke",overwrite):
+            with self.assertRaisesRegex(ValueError,"--base"):
+                job.run(self.args)
+        result(self.path,"base")
+
+    def test_registration_retries_in_job_library(self):
+        self.verdict()
+        job.finish(self.args)
+        for _ in range(2):
+            self.assertEqual(library.register(None,self.path), "case-v001")
+        self.assertEqual(len(list(library.entries(self.collection,check=True))),1)
+
+    def test_parent_must_match_source(self):
+        self.verdict()
+        job.finish(self.args)
+        self.spec["reuse"] = dict(id="case-v001",model_sha256="changed",code_sha256="changed")
+        write(self.path/"job.json",self.spec,replace=True)
+        with self.assertRaises(ValueError):
+            library.register(self.collection,self.path)
+        self.assertFalse((self.collection/"items/case-v001").exists())
+
+    def test_incomplete_item_does_not_erase_catalog(self):
+        self.put(self.collection/"index.html","previous")
+        (self.collection/"items/case-v001").mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            library.index(self.collection)
+        self.assertEqual((self.collection/"index.html").read_text(encoding="utf8"), "previous")
+        with self.assertRaises(ValueError):
+            list(library.entries(self.collection,check=True))
+
+
+if __name__ == "__main__":
+    unittest.main()
