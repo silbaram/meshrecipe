@@ -7,7 +7,7 @@ import sys
 import bpy
 
 sys.dont_write_bytecode = True
-ROOT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "blender-fourview" / "scripts"
+ROOT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "meshrecipe" / "scripts"
 sys.path.insert(0, str(ROOT))
 import review
 import geometry_check as qa

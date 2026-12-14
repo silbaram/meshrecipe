@@ -116,9 +116,19 @@ def index(root):
     atomic_text(root / "index.html", render_catalog(root, data), replace=True)
 
 
+def job_library(spec):
+    """Resolve paths from signed job records without changing their original hashes."""
+    root = Path(spec.get("library") or ROOT)
+    if root.name == "library" and root.parent.name == "blender-fourview" and not root.parent.exists():
+        renamed = root.parent.with_name("meshrecipe") / "library"
+        if (renamed / "items").is_dir() and (renamed / "index.html").is_file():
+            return renamed
+    return root
+
+
 def register(root, job, *, family=None, title=None, tags=None, description=None, stage=None):
     spec = checked_spec(job)
-    root = (root or Path(spec.get("library") or ROOT)).resolve()
+    root = (root or job_library(spec)).resolve()
     final = job / "final"
     selected = final / "selection.json"
     if selected.is_file():

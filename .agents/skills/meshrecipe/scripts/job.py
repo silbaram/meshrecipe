@@ -322,7 +322,7 @@ def finish(args):
     print(final)
     if spec.get("save_library", False) and not args.no_library:
         try:
-            print("라이브러리 등록", library.register(Path(spec["library"]), job))
+            print("라이브러리 등록", library.register(None, job))
         except (OSError, KeyError, ValueError) as err:
             raise ValueError(f"최종본 저장 완료. 등록만 library.py register --job 으로 재시도하세요  {err}") from err
 

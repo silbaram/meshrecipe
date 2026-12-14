@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-SKILL = Path(__file__).resolve().parents[1] / ".agents/skills/blender-fourview"
+SKILL = Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe"
 
 
 class InstallTest(unittest.TestCase):
@@ -18,10 +18,11 @@ class InstallTest(unittest.TestCase):
         self.home = Path(tmp.name).resolve()
         self.workspace = self.home / "새 작업"
         self.workspace.mkdir()
-        self.skill = self.home / ".agents/skills/blender-fourview"
+        self.skill = self.home / ".agents/skills/meshrecipe"
         shutil.copytree(SKILL, self.skill, ignore=shutil.ignore_patterns("__pycache__"))
         self.env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
                         BLENDER_EXE=sys.executable, PYTHONUTF8="1")
+        self.env.pop("MESHRECIPE_HOME", None)
         self.env.pop("BLENDER_FOURVIEW_HOME", None)
 
     def cli(self, script, *args):
@@ -32,7 +33,7 @@ class InstallTest(unittest.TestCase):
 
     def test_install_and_both_routes(self):
         info = json.loads(self.cli("job.py", "doctor"))
-        home = self.home / ".blender-fourview"
+        home = self.home / ".meshrecipe"
         self.assertEqual(Path(info["library"]), home / "library")
         self.assertEqual(len(info["roles"]), 8)
         self.assertFalse(home.exists())
@@ -50,6 +51,14 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(meta["matches"], [])
         self.assertFalse((self.skill / "library").exists())
 
+    def test_prior_user_data_is_still_visible(self):
+        previous = self.home / ".blender-fourview" / "library"
+        previous.mkdir(parents=True)
+        self.assertEqual(Path(json.loads(self.cli("job.py", "doctor"))["library"]), previous)
+        modern = self.home / ".meshrecipe"
+        modern.mkdir()
+        self.assertEqual(Path(json.loads(self.cli("job.py", "doctor"))["library"]), modern / "library")
+
     def test_library_paths(self):
         old = self.workspace / "library"
         (old / "items/case-v001").mkdir(parents=True)
@@ -57,7 +66,7 @@ class InstallTest(unittest.TestCase):
         (old / "index.html").touch()
         self.assertEqual(Path(json.loads(self.cli("job.py", "doctor"))["library"]), old)
         custom = self.workspace / "custom"
-        self.env["BLENDER_FOURVIEW_HOME"] = str(custom)
+        self.env["MESHRECIPE_HOME"] = str(custom)
         self.cli("library.py", "index")
         self.assertTrue((custom / "library/index.html").is_file())
         self.assertEqual((old / "index.html").stat().st_size, 0)

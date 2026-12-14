@@ -14,7 +14,7 @@ VIEWS = ("front", "left", "right", "back", "angle", "roundtrip")
 
 def data_home():
     """Keep assets separate from the installed skill, including symlink installs."""
-    override = os.environ.get("BLENDER_FOURVIEW_HOME")
+    override = os.environ.get("MESHRECIPE_HOME") or os.environ.get("BLENDER_FOURVIEW_HOME")
     if override:
         return Path(override).expanduser().resolve()
     # Continue established project libraries without moving them.
@@ -22,7 +22,11 @@ def data_home():
     legacy = here / "library"
     if (legacy / "index.html").is_file() and any((legacy / "items").glob("*-v*/manifest.json")):
         return here
-    return Path.home() / ".blender-fourview"
+    home = Path.home() / ".meshrecipe"
+    previous = Path.home() / ".blender-fourview"
+    if not home.exists() and any((previous / d).is_dir() for d in ("library", "runs")):
+        return previous
+    return home
 
 
 def read(path):

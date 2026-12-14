@@ -8,7 +8,7 @@ import sys
 import bpy
 
 
-ROOT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "blender-fourview" / "scripts"
+ROOT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "meshrecipe" / "scripts"
 
 
 def cube(name, x):

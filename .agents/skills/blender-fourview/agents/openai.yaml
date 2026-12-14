@@ -1,4 +1,0 @@
-interface:
-  display_name: "Blender 4면 모델링"
-  short_description: "유사 모델과 제작 코드를 찾아 재사용하고 Blender에서 형상을 검증합니다"
-  default_prompt: "$blender-fourview 라이브러리에서 이 시안에 맞는 모델과 부품을 찾아 새 작업으로 만들고 검증해 줘."

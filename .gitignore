@@ -2,6 +2,7 @@
 /library/
 /runs/
 /runs-test-*/
+/.meshrecipe/
 /.blender-fourview/
 /.codex/
 *.blend*

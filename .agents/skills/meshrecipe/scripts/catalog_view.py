@@ -107,7 +107,7 @@ _HEAD = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>모델 라이브러리 · Blender Fourview</title>
+<title>모델 라이브러리 · MeshRecipe</title>
 <style>
 :root { color-scheme:dark; --bg:#111417; --box:#1b1f23; --edge:#32383e; --sub:#acb5bd; --ink:#f3f5f6; --accent:#ffb769 }
 * { box-sizing:border-box }
@@ -206,7 +206,7 @@ textarea { display:block; width:100%; height:9em; padding:10px; margin:10px 0; f
 </svg>
 <main>
 <div class="brand"><svg aria-hidden="true"><use href="#box"/></svg>
- <div><code>$blender-fourview</code><h1>모델 라이브러리</h1></div></div>"""
+ <div><code>$meshrecipe</code><h1>모델 라이브러리</h1></div></div>"""
 
 _END = r"""
 <div class="empty" id="none" hidden><h2>조건에 맞는 모델이 없습니다</h2>
@@ -268,7 +268,7 @@ async function copy(value, message) {
 }
 for (const {el} of cards) {
   const id = el.querySelector(".copy code").textContent;
-  const prompt = `$blender-fourview 라이브러리에서 ${id} 모델과 제작 코드를 불러와 주세요. 원본은 보존하고 변경한 모델과 코드는 새 버전으로 저장해 주세요. [변경할 내용을 적어 주세요]`;
+  const prompt = `$meshrecipe 라이브러리에서 ${id} 모델과 제작 코드를 불러와 주세요. 원본은 보존하고 변경한 모델과 코드는 새 버전으로 저장해 주세요. [변경할 내용을 적어 주세요]`;
   el.querySelector(".copy").onclick = () => copy(id, "모델 ID를 복사했습니다.");
   el.querySelector(".reuse").onclick = () => copy(prompt, "재사용 요청문을 복사했습니다.");
   for (const tag of el.querySelectorAll(".tag")) {

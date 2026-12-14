@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "blender-fourview" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "meshrecipe" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import library
 from records import checked_spec, digest, read, write
@@ -37,6 +37,18 @@ class TestLibrary(unittest.TestCase):
                             "--library", str(self.collection), "--no-library", *flags], capture_output=True)
         self.assertEqual(r.returncode == 0, ok, r.stderr)
         return checked_spec(self.job) if ok else None
+
+    def test_renamed_project_keeps_original_receipts(self):
+        original = self.job.parent / "blender-fourview"
+        spec = {"library": str(original / "library")}
+        new = self.job.parent / "meshrecipe" / "library"
+        self.assertEqual(library.job_library(spec), original / "library")
+        (new / "items").mkdir(parents=True)
+        (new / "index.html").touch()
+        self.assertEqual(library.job_library(spec), new)
+        self.assertEqual(spec["library"], str(original / "library"))
+        original.mkdir()
+        self.assertEqual(library.job_library(spec), original / "library")
 
     def test_search(self):
         for query, key in (("화물 상자", "industrial-crate"), ("visor","mecha-helmet")):

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import zlib
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1] / ".agents" / "skills" / "blender-fourview" / "scripts"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / ".agents" / "skills" / "meshrecipe" / "scripts"))
 import silhouette as s
 
 

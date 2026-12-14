@@ -11,16 +11,16 @@
 
 Node.js 22.20 이상, Python 3.11 이상, Blender가 필요합니다. Windows에서 Blender 5.2.2 LTS와 skills 1.10.1로 테스트했습니다. Blender를 백그라운드로 실행하며 MCP 연결은 선택 사항입니다.
 
-비공개 저장소 `silbaram/meshrecipe`에 읽기 권한이 있는 GitHub 계정으로 Git 인증을 마친 뒤 작업 프로젝트에서 실행합니다. 스킬 호출명은 `$blender-fourview`입니다.
+비공개 저장소 `silbaram/meshrecipe`에 읽기 권한이 있는 GitHub 계정으로 Git 인증을 마친 뒤 작업 프로젝트에서 실행합니다. 설치 후 `$meshrecipe`로 호출할 수 있습니다.
 
 ```sh
-npx skills add silbaram/meshrecipe --skill blender-fourview -a codex
+npx skills add silbaram/meshrecipe --skill meshrecipe -a codex
 ```
 
 모든 프로젝트에서 사용하려면 대신 아래 명령으로 사용자 범위에 설치합니다.
 
 ```sh
-npx skills add silbaram/meshrecipe --skill blender-fourview -a codex -g
+npx skills add silbaram/meshrecipe --skill meshrecipe -a codex -g
 ```
 
 저장소를 이미 내려받았다면 `silbaram/meshrecipe` 대신 내려받은 폴더의 절대 경로를 넣을 수 있습니다. 설치 원본과 다른 작업 폴더에서 실행하세요. 역할 정의 8개가 패키지에 포함되며 별도의 Codex 설정 파일을 설치하지 않습니다.
@@ -31,7 +31,7 @@ Codex에서 작업 폴더를 열고 이미지를 첨부한 뒤 아래처럼 요�
 
 > 이 시안으로 휴대용 공구함을 만들어 줘. 뚜껑과 걸쇠는 편집할 수 있게 나누고 GLB도 확인해 줘.
 
-스킬을 직접 지정하려면 요청 앞에 `$blender-fourview`를 붙입니다. 사용 중인 환경에서 별도 위임을 지원하지 않으면 단계별로 직접 작업하고 `local`로 기록합니다.
+사용 중인 환경에서 별도 위임을 지원하지 않으면 단계별로 직접 작업하고 `local`로 기록합니다.
 
 ### 설치 확인
 
@@ -39,9 +39,9 @@ PowerShell에서 프로젝트 설치와 전역 설치 중 해당하는 경로를
 
 ```powershell
 $env:PYTHONUTF8 = '1'
-$skillRoot = Join-Path $PWD '.agents/skills/blender-fourview'
+$skillRoot = Join-Path $PWD '.agents/skills/meshrecipe'
 if (!(Test-Path "$skillRoot/SKILL.md")) {
-    $skillRoot = Join-Path $HOME '.agents/skills/blender-fourview'
+    $skillRoot = Join-Path $HOME '.agents/skills/meshrecipe'
 }
 python -B "$skillRoot/scripts/job.py" doctor
 ```
@@ -50,12 +50,12 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 ### 작업과 라이브러리
 
-- 새 설치의 기본 작업 폴더는 `~/.blender-fourview/runs`이고 모델은 `~/.blender-fourview/library`에 등록됩니다. `BLENDER_FOURVIEW_HOME`으로 두 폴더의 상위 경로를 바꿀 수 있습니다.
-- 기존 프로젝트의 루트에서 실행하면 `library/index.html`과 버전 명세가 있는 기존 라이브러리를 계속 사용합니다. 환경 변수와 명시한 작업 경로가 우선합니다.
+- 새 설치의 기본 작업 폴더는 `~/.meshrecipe/runs`이고 모델은 `~/.meshrecipe/library`에 등록됩니다. `MESHRECIPE_HOME`으로 두 폴더의 상위 경로를 바꿀 수 있습니다.
+- 기존 프로젝트의 루트에서 실행하면 `library/index.html`과 버전 명세가 있는 기존 라이브러리를 계속 사용합니다. 환경 변수와 명시한 작업 경로가 우선합니다. 이전 버전의 데이터 폴더와 환경 변수도 인식합니다.
 - 제작 후 `final/`에서 편집본, GLB, 비교 화면과 검수 기록을 확인합니다. 모델과 제작 코드는 사용자 환경에 저장되며 외부에 자동 업로드되지 않습니다.
 - BATHYS-07과 PORT-12의 제작 코드 및 미리보기는 [MeshRecipe Models](https://github.com/silbaram/meshrecipe-models)에서 제공합니다. 스킬 설치만으로 예제 모델이 등록되지는 않습니다.
 
-[사용법과 작업 순서](사용법.md) · [모델 재사용](.agents/skills/blender-fourview/references/library.md) · [실행과 복구](.agents/skills/blender-fourview/references/run.md)
+[사용법과 작업 순서](사용법.md) · [모델 재사용](.agents/skills/meshrecipe/references/library.md) · [실행과 복구](.agents/skills/meshrecipe/references/run.md)
 
 ## 개발 검증
 
