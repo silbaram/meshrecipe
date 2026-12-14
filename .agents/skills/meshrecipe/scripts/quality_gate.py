@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 
+import material_check
 from records import STAGES, VIEWS, digest, read, result
 
 
@@ -31,6 +32,7 @@ def evidence(job, valid, skipped):
     for s, (path, label, audit) in valid.items():
         source, rt = audit["source"], audit["roundtrip"]
         row = dict(directory=str(path), label=label, warnings=audit["warnings"],
+                   materials=material_check.summary(audit),
                    triangles=source["triangles"], degenerate=source["degenerate_triangles"],
                    non_manifold=source["non_manifold_edges"], locks=audit.get("locks"),
                    contacts=audit.get("contacts", []), geometry_checked=rt.get("geometry_checked_parts"))
@@ -79,3 +81,33 @@ def decide(args, valid, evidence_data):
     if warnings and not (isinstance(args.accept_warning, str) and args.accept_warning.strip()):
         raise ValueError("경고 수용 사유가 필요합니다  " + " / ".join(warnings))
     return reviewer, warnings
+
+
+def selection(job, *, legacy_stage=None):
+    """Verify the reviewed revision once for both registration and optimization."""
+    final = job / "final"
+    record = final / "selection.json"
+    valid, skipped = collect(job)
+    fingerprint = None
+    if record.is_file():
+        choice = read(record)
+        if not isinstance(choice, dict) or not isinstance(choice.get("evidence"), dict):
+            raise ValueError("채택 기록 형식이 잘못되었습니다.")
+        stage = choice["stage"]
+        if legacy_stage and legacy_stage != stage:
+            raise ValueError("최종 채택한 단계만 등록할 수 있습니다.")
+        fingerprint = evidence(job, valid, skipped)["evidence"]
+        if choice["evidence"].get("evidence") != fingerprint:
+            raise ValueError("채택 이후 작업 또는 검증 기록이 변경됐습니다.")
+    elif legacy_stage and "reviewer" not in read(job / "job.json"):
+        stage = legacy_stage
+    else:
+        raise ValueError("채택 기록이 없습니다. 이전 형식의 작업은 --stage로 채택 단계를 지정하세요.")
+    if stage not in valid:
+        raise ValueError(f"검증된 채택 단계가 없습니다  {stage}")
+    root = valid[stage][0]
+    for src in (root / "model.blend", *(root / "review" / n for n in
+                                        ("model.glb", "audit.json", "angle.png"))):
+        if digest(final / src.name) != digest(src):
+            raise ValueError(f"채택 단계와 최종 파일이 다릅니다  {src.name}")
+    return stage, valid, fingerprint

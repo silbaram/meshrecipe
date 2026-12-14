@@ -54,6 +54,15 @@ class TestLibrary(unittest.TestCase):
         for query, key in (("화물 상자", "industrial-crate"), ("visor","mecha-helmet")):
             self.assertTrue(any(r["id"].startswith(key) for r in library.search(self.collection, query, 500)))
 
+    def test_explicit_reuse_does_not_scan_unrelated_versions(self):
+        (self.collection / "items/unrelated-v001").mkdir()
+        key = "industrial-crate-v001"
+        spec = self.start("--reuse", key)
+        self.assertEqual(spec["reuse"]["id"], key)
+        self.assertEqual(spec["matches"], [key])
+        self.assertFalse(spec["save_library"])
+        self.assertEqual(spec["reference_kind"], "library_preview")
+
     def test_code(self):
         key = "mecha-helmet-v001"
         spec = self.start("--reuse",key,"--from-code")

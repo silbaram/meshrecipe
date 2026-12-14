@@ -12,6 +12,9 @@ from mathutils import Vector
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import material_blender
+import material_check
+from material_blender import plain_material
 from geometry_check import (CONTACT_NOTE, GEOMETRY_NOTE, check_modifiers, compare_locks,
                             contact_checks, lock_snapshot, read_contacts, read_locks,
                             same_geometry, triangle_buffers)
@@ -44,28 +47,8 @@ def visible_meshes(layer):
         yield from visible_meshes(child)
 
 
-def plain_material(src):
-    """Copy plain colors to both Workbench and glTF. Never copy shader graphs."""
-    if not src:
-        return None
-    mat = bpy.data.materials.new(src.name)
-    mat.rename(src.name, mode="ALWAYS")
-    nodes = src.node_tree.nodes if src.node_tree else ()
-    shader = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
-    target = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-    for prop, socket in (("diffuse_color", "Base Color"), ("metallic", "Metallic"),
-                         ("roughness", "Roughness")):
-        value = getattr(src, prop)
-        if shader and not shader.inputs[socket].is_linked:
-            node_value = shader.inputs[socket].default_value
-            if prop == "diffuse_color":
-                if tuple(value) == tuple(mat.diffuse_color):
-                    value = node_value
-            elif node_value != target.inputs[socket].default_value:
-                value = node_value
-        setattr(mat, prop, value)
-        target.inputs[socket].default_value = value
-    return mat
+def material_snapshot(*, imported=False):
+    return material_blender.capture(visible_meshes(bpy.context.view_layer.layer_collection), imported=imported)
 
 
 def snapshot():
@@ -301,7 +284,9 @@ def main():
             problems = {k: locks[k] for k in ("missing_baseline", "missing_refined", "changed") if locks[k]}
             check_modifiers(visible_meshes(bpy.context.view_layer.layer_collection))
             raise RuntimeError(f"Protected mesh mismatch: {problems}. See {out / 'audit.json'}")
+    expected = material_snapshot()
     scene = snapshot()
+    source_faces = material_blender.face_groups(scene)
     source_geometry = {}
     source = audit(scene, source_geometry)
     frame, risks = framing(args, source)
@@ -311,11 +296,15 @@ def main():
     bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", use_active_scene=True,
                               export_animations=False, export_image_format="NONE",
                               export_skins=False, export_morph=False, export_vertex_color="NONE")
+    exported = material_check.wire(out / "model.glb")
     render(scene, frame, out, alpha=args.alpha)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=glb, merge_vertices=False):
         raise RuntimeError(f"Could not reimport: {glb}")
+    received = material_snapshot(imported=True)
     scene = snapshot()
+    face_errors = material_blender.changed_faces(source_faces, material_blender.face_groups(scene), source)
+    materials = material_check.compare(expected, exported, received, face_errors)
     imported_geometry = {}
     imported = audit(scene, imported_geometry)
     result = compare(source, imported, source_geometry, imported_geometry)
@@ -328,13 +317,16 @@ def main():
     if not result["passed"]:
         warnings.append(f"Round-trip names, bounds, triangle count or geometry mismatch: "
                         f"{result['mismatched_parts']}")
+    if not materials["passed"]:
+        result["passed"] = False
+        warnings.append(f"GLB material mismatch: {materials['mismatches'][:5]}")
     for row in contacts:
         if row["status"] != "near":
             warnings.append(f"Check GLB contact {row['a']} / {row['b']}: {row['status']} "
                             f"(BVH pairs {row['overlap_pairs']}, sampled gap {row['gap_estimate']})")
     render(scene, frame, out, imported=True, alpha=args.alpha)
     write_json(out / "audit.json", dict(blend=str(blend), blender=bpy.app.version_string,
-               frame=frame, clipping_risk=risks, source=source, roundtrip=result, warnings=warnings,
+               frame=frame, clipping_risk=risks, source=source, roundtrip=result, materials=materials, warnings=warnings,
                alpha=args.alpha, locks=locks, contacts=contacts, contact_note=CONTACT_NOTE))
     print(f"Review: {out} | Round trip passed: {result['passed']} | Warnings: {warnings}")
     if not result["passed"]:

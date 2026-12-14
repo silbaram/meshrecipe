@@ -12,13 +12,14 @@ $runner = Join-Path $s 'job.py'
 $info = python -B $runner doctor | ConvertFrom-Json
 $job = Join-Path $info.runs 'workshop-case-001'
 $art = Join-Path (Get-Location) 'case.png'
-python -B "$s\library.py" search '공구함 상자'
 python -B $runner start --job $job --reference $art --route simple --reason '반복 보호대와 걸쇠' --family workshop-case --title '정비용 공구함' --tag 공구함 --tag 상자
 ```
 
-예시는 실제 시안과 경로로 바꾼다. `doctor`가 실패하면 누락된 실행 파일이나 역할을 확인한다. 기존 작업을 덮어쓰지 않도록 매번 새 작업명을 사용한다. 지정된 작업 공간에 기록해야 할 때는 그 안의 새 폴더를 `--job`으로 지정한다. 하나의 PNG·JPEG는 `--reference`, 분리된 네 면은 `--views $front $left $right $back`을 사용한다. `--reuse` 등은 [모델 관리](library.md)를 참조한다. 명시적인 신규 제작은 `--fresh`다. `--no-library`는 결과 등록을 생략한다.
+예시는 실제 시안과 경로로 바꾼다. `doctor`가 실패하면 누락된 실행 파일이나 역할을 확인한다. 기존 작업을 덮어쓰지 않도록 매번 새 작업명을 사용한다. 지정된 작업 공간에 기록해야 할 때는 그 안의 새 폴더를 `--job`으로 지정한다. 하나의 PNG·JPEG는 `--reference`, 분리된 네 면은 `--views $front $left $right $back`을 사용한다. `--reuse` 등은 [모델 관리](library.md)를 참조한다. 이전 작업을 사용하지 않기로 했을 때는 `--fresh`를 쓴다. `--no-library`는 결과 등록을 생략한다.
 
-선택 사항인 `--masks 폴더`에는 `front.png`, `left.png`, `right.png`, `back.png` 중 확인된 시점만 둔다. 8비트 비인터레이스 PNG, 흰 물체와 검정 배경의 이진 마스크 또는 투명 배경이며 가장자리에 최소 1픽셀의 빈 여백이 필요하다. 같은 방향과 자세를 갖는 정투영 시안에만 사용한다. 초안 외곽의 중심과 긴 축에 맞춰 균일하게 정렬하고 같은 변환을 보강본에도 적용한다. 시점별 IoU와 평균 변화는 원화의 외곽 비교 전용이다. 절대 크기, 위치, 홈 깊이는 별도 판단한다.
+선택 사항인 `--masks 폴더`에는 `front.png`, `left.png`, `right.png`, `back.png` 중 확인된 시점만 둔다. 8비트 비인터레이스 PNG, 흰 물체와 검정 배경의 이진 마스크 또는 투명 배경이며 가장자리에 최소 1픽셀의 빈 여백이 필요하다. 같은 방향과 자세를 갖는 정투영 시안에만 사용한다. 초안 외곽의 중심과 긴 축에 맞춰 균일하게 정렬하고 같은 변환을 보강본에도 적용한다. 하나 이상의 시점으로 측정할 수 있다. 누락한 시점은 경고에 표시된다. IoU와 평균 변화는 측정한 원화의 외곽에만 해당한다. 마스크는 작업 시작 후 추가하거나 바꾸지 않는다. 절대 크기, 위치, 홈 깊이는 별도 판단한다.
+
+용도나 예산이 있으면 [삼각형 예산](budget.md)을 참고한다. 예를 들어 모바일 게임용이면 `start`에 `--purpose mobile`을 추가한다. `run`이 단계 폴더에 `budget.json`을 기록하고 `finish`가 채택 후 별도 후보를 만든다. 이미 채택한 작업은 `optimize`에 새 목적 또는 숫자 상한을 명시한다.
 
 ## 제작
 
@@ -26,14 +27,14 @@ python -B $runner start --job $job --reference $art --route simple --reason '반
 
 ```powershell
 python -B $runner run --job $job --stage base --executed-as low --size 960
-python -B $runner run --job $job --stage refined --executed-as medium --locks "$job\locks.json"
+python -B $runner run --job $job --stage refined --executed-as medium
 python -B $runner inspect --job $job
 ```
 
 - 정밀 경로에서 추론 수준은 `high`, `xhigh` 순이다. `<단계>/result.json`의 `run`이 검증된 폴더다. 보강 코드는 검증된 최초 초안의 임시 사본을 `--base`로 받는다. 이 파일에 저장하면 실행이 중단되므로 `--out`에 새 파일을 쓴다. 렌더는 초안의 `review/frame.json`을 재사용한다. 중요 형상이 잘리면 새 작업에서 초안부터 `--padding 1.35` 등으로 조정한다.
-- 잠금 대상이 없으면 `--locks`를 생략한다. 부분 수정에서는 초안의 `review/audit.json`에서 확인한 정확한 이름으로 `["Helmet.Core","Ear.Shell.L"]` 같은 JSON 배열을 만들거나 `--lock 이름`을 반복한다. 지정한 대상이 없거나 편집 메시, 월드 변환, 평가된 형상, 표시 상태·단색 재질 등이 바뀌면 검증을 중단한다. 재보강은 이전 잠금을 이어받는다. 모델·부품을 가져올 때 원형부터 보존할 대상이 있다면 초안 실행에도 `--locks`를 지정한다. 초안에서 시작한 잠금은 모든 보강 단계로 이어진다.
+- 잠금 대상이 있으면 해당 `run` 명령에 `--locks "$job\locks.json"`을 추가한다. 원형의 `manifest.json` 또는 검증된 초안의 `review/audit.json`에서 확인한 정확한 이름으로 `["Helmet.Core","Ear.Shell.L"]` 같은 JSON 배열을 만들거나 `--lock 이름`을 반복한다. 지정한 대상이 없거나 편집 메시, 월드 변환, 평가된 형상, 표시 상태·단색 재질 등이 바뀌면 검증을 중단한다. 원본부터 보존하려면 `--reuse ID`로 모델·부품을 복사하고 첫 `run --stage base`에 잠금을 지정한다. 신규 작성과 `--from-code`의 잠금은 보강 단계부터 가능하다. 이후 단계는 기존 잠금을 이어받는다.
 - `--contacts 파일`로 `[{"a":"판 이름","b":"받침 이름","tolerance":0.002}]` 같은 JSON 배열을 전달한다. 단위는 모델의 월드 좌표다. 실제 조립 의도에 맞게 값을 정한다. 재입력된 GLB에서 지정한 쌍만 표면 교차와 정점에서 반대편 표면까지의 최소 간격으로 조사한다. `near` 외에는 검토 경고다. 정확한 관통 깊이나 기계 동작을 증명하지 않는다.
-- Blender는 .blend를 다시 열어 보이는 메시를 평가한다. 뷰포트와 렌더 수정자의 표시와 세분화 단계 불일치, 잘림, 재입력 후 부품명·경계·삼각형 수·월드 공간 삼각형 좌표와 면 방향 불일치는 차단한다. 삼각형 순서와 UV·노멀 경계의 정점 분리는 허용한다. 셰이딩과 피벗까지 동일하다고 해석하지 않는다.
+- Blender는 .blend를 다시 열어 보이는 메시를 평가한다. 뷰포트와 렌더 수정자의 표시와 세분화 단계 불일치, 잘림, 재입력 후 부품명·경계·삼각형 수·월드 공간 삼각형 좌표와 면 방향 불일치는 차단한다. 삼각형 순서와 UV·노멀 경계의 정점 분리는 허용한다. 단색 재질과 알파는 [재질 검사](materials.md)에서 원본·GLB·재입력 결과와 면 배정을 별도로 확인한다. 셰이딩과 피벗까지 동일하다고 해석하지 않는다.
 
 ## 독립 검수와 채택
 
@@ -51,14 +52,15 @@ python -B $runner inspect --job $job
 }
 ```
 
-`reviewer`는 간단 경로에서 `qa_medium`, 정밀 경로에서 `qa_high`를 쓴다. 직접 검수했다면 `local`을 쓴다. 자동 채택에는 초안과 하나 이상의 유효한 보강본이 필요하다. `views`는 확인한 여섯 시점의 이름을 각 한 번씩 적은 배열이어야 한다. `decision`은 `base`, `refined`, `retry`, `revise` 중 하나다. `revise`면 구체적 수정 사항을 반영해 `retry`를 실행하고 새 `inspect` 결과를 사용한다. 검수 파일은 별도 이름으로 보관하고 `--assessment <새 파일>`로 지정할 수 있다. 채택한 형상에 경고가 있으면 원인을 우선 고친다. 의도된 경우에만 `accept_warning`에 이유를 쓴다.
+`reviewer`는 간단 경로에서 `qa_medium`, 정밀 경로에서 `qa_high`를 쓴다. 직접 검수했다면 `local`을 쓴다. 자동 채택에는 초안과 하나 이상의 유효한 보강본이 필요하다. `views`는 확인한 여섯 시점의 이름을 각 한 번씩 적은 배열이어야 한다. 확인하지 못한 렌더가 있으면 누락을 알리고 검수 후 채택한다. `decision`은 `base`, `refined`, `retry`, `revise` 중 하나다. `revise`면 구체적 수정 사항을 반영해 `retry`를 실행하고 새 `inspect` 결과를 사용한다. 검수 파일은 별도 이름으로 보관하고 `--assessment <새 파일>`로 지정할 수 있다. 채택한 형상에 경고가 있으면 원인을 우선 고친다. 의도된 경우에만 `accept_warning`에 이유를 쓴다.
 
 ```powershell
 python -B $runner finish --job $job --choose auto
-python -B "$s\library.py" verify
 ```
 
-검수 지시와 다른 후보 선택이 필요하거나 복구할 때는 `--choose base|refined|retry`와 `--why`, `--visual`, `--limits`로 명시해 수동 채택한다. 경고가 있으면 `--accept-warning`도 필요하다. 완료된 `final`에는 편집본, GLB, 사선 PNG, 검증 JSON, 선택 기록, 보고서와 가능한 경우 비교 HTML 및 마스크 수치가 있다.
+등록한 경우에만 `library.py --root <작업에 지정한 라이브러리> show <등록 ID>`로 확인한다.
+
+검수 지시와 다른 후보 선택이 필요하거나 복구할 때는 `--choose base|refined|retry`와 `--why`, `--visual`, `--limits`로 명시해 수동 채택한다. 경고가 있으면 `--accept-warning`도 필요하다. 경량화나 등록만 실패했다면 `finish`를 반복하지 않고 해당 단계만 재시도한다. 완료된 `final`에는 편집본, GLB, 사선 PNG, 검증 JSON, 선택 기록, 보고서와 가능한 경우 비교 HTML 및 마스크 수치가 있다.
 
 ## 복구
 

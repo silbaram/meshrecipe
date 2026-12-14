@@ -72,6 +72,69 @@ class PipelineTest(unittest.TestCase):
                     job.finish(self.args)
                 self.assertFalse((self.path/"final").exists())
 
+    def test_budget_rejects_modified_selection_files(self):
+        self.verdict()
+        job.finish(self.args)
+        self.assertEqual(job.budget.selected(self.path)[1], self.refined)
+        for name in ("model.blend", "model.glb", "audit.json", "angle.png"):
+            path = self.path / "final" / name
+            saved = path.read_bytes()
+            self.put(path, "different file")
+            with self.subTest(file=name), self.assertRaises(ValueError):
+                job.budget.selected(self.path)
+            path.write_bytes(saved)
+
+    def test_budget_rejects_new_evidence_after_selection(self):
+        self.verdict()
+        job.finish(self.args)
+        self.put(self.path / "analysis.md", "Changed analysis after finalization")
+        with self.assertRaises(ValueError):
+            job.budget.selected(self.path)
+
+    def test_register_rechecks_the_same_reviewed_inputs_as_optimization(self):
+        self.verdict()
+        job.finish(self.args)
+        self.put(self.path / "analysis.md", "Changed after approval")
+        with self.assertRaises(ValueError):
+            library.register(None, self.path)
+        self.assertFalse(self.collection.exists())
+
+    def test_only_legacy_jobs_can_register_without_a_selection(self):
+        self.verdict()
+        job.finish(self.args)
+        (self.path / "final/selection.json").rename(self.path / "selection-backup.json")
+        with self.assertRaises(ValueError):
+            library.register(None, self.path, stage="refined")
+        self.spec.pop("reviewer")
+        write(self.path / "job.json", self.spec, replace=True)
+        self.assertEqual(library.register(None, self.path, stage="refined"), "case-v001")
+
+    def test_recovery_needs_explicit_checks_if_hash_or_file_is_missing(self):
+        for name in ("locks.json", "contacts.json"):
+            with self.subTest(name=name):
+                path = self.refined / name
+                self.assertIsNone(job.prior_checks(self.refined.parent, name, None))
+                write(path, ["Panel"])
+                with self.assertRaises(ValueError):
+                    job.prior_checks(self.refined.parent, name, None)
+                self.assertIsNone(job.prior_checks(self.refined.parent, name, path))
+                receipt = self.refined.parent / "result.json"
+                data = read(receipt)
+                data["hashes"][name] = digest(path)
+                write(receipt, data, replace=True)
+                self.assertEqual(job.prior_checks(self.refined.parent, name, None), path)
+                path.rename(path.with_suffix(".lost"))
+                with self.assertRaises(ValueError):
+                    job.prior_checks(self.refined.parent, name, None)
+
+    def test_extra_mask_cannot_change_views_after_start(self):
+        self.spec.update(masks=True, inputs={"masks/front.png": self.put(self.path / "masks/front.png")})
+        write(self.path / "job.json", self.spec, replace=True)
+        self.assertEqual(job.checked_spec(self.path), self.spec)
+        self.put(self.path / "masks/left.png")
+        with self.assertRaises(ValueError):
+            job.checked_spec(self.path)
+
     def test_six_images_are_part_of_receipt(self):
         rec = self.refined.parent/"result.json"
         data = read(rec)

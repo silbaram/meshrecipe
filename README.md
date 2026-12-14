@@ -57,11 +57,23 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 [사용법과 작업 순서](사용법.md) · [모델 재사용](.agents/skills/meshrecipe/references/library.md) · [실행과 복구](.agents/skills/meshrecipe/references/run.md)
 
+## 경량화와 GLB 재질
+
+> $meshrecipe 이 지게차를 모바일 게임용으로 만들어 줘. 별도 GLB는 삼각형 10만 개 이하로 맞춰 줘.
+
+용도가 정해지면 제작 단계에서 분할 밀도를 조절합니다. 채택 후 잠금·접합 부품을 보호한 채 경량화를 시도합니다. 전체 삼각형 상한이 있으면 용도별 목표보다 우선합니다. 원본은 `final/`에 유지하고, 검사를 통과한 경량본만 `optimized/` 아래에 저장합니다. [용도별 목표와 결과 해석](.agents/skills/meshrecipe/references/budget.md)
+
+> $meshrecipe 이 굴착기 편집본에서 운전석 유리 투명도를 유지한 채 GLB만 다시 내보내고 비교해 줘.
+
+기존 .blend에서 새 폴더로 재출력할 수 있습니다. 원본과 GLB 내부 값, Blender 재입력 결과의 단색 재질·투명도·면 배정을 대조합니다. 이전 검수 기록에 재질 정보가 없으면 미검증으로 표시합니다. [지원 범위와 재출력](.agents/skills/meshrecipe/references/materials.md)
+
 ## 개발 검증
 
 저장소 루트에서 `python -B -m unittest discover -s tests`를 실행합니다. Blender 검증은 아직 존재하지 않는 임시 출력 폴더를 지정합니다.
 
 ```sh
+python -B tests/blender_budget.py
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_materials.py -- runs-test-materials
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_reuse.py -- runs-test-reuse
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_geometry.py -- runs-test-geometry
 ```

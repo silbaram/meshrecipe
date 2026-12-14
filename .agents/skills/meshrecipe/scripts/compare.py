@@ -8,6 +8,8 @@ import struct
 from pathlib import Path
 from string import Template
 
+import material_check
+
 
 FACES = {"front": "정면", "left": "좌측면", "right": "우측면", "back": "후면"}
 VIEWS = {**FACES, "angle": "사선", "roundtrip": "GLB 재입력"}
@@ -64,6 +66,8 @@ def audit_table(audits: list[dict]) -> str:
         return ""
 
     def cell(audit, key):
+        if key == "materials":
+            return f"<td>{html.escape(material_check.summary(audit))}</td>"
         if key == "roundtrip":
             passed = (audit.get("roundtrip") or {}).get("passed")
             if passed is True:
@@ -89,7 +93,7 @@ def audit_table(audits: list[dict]) -> str:
         "objects": "오브젝트", "vertices": "정점", "triangles": "삼각형",
         "non_manifold_edges": "비다양체 모서리", "boundary_edges": "경계 모서리",
         "degenerate_triangles": "퇴화 삼각형", "clipping_risk": "잘림 가능성",
-        "roundtrip": "GLB 재입력",
+        "roundtrip": "GLB 재입력", "materials": "단색 재질·투명도",
     }
     body = "".join(
         f'<tr><th scope="row">{name}</th>' + "".join(cell(a, key) for a in audits) + "</tr>"
@@ -97,7 +101,7 @@ def audit_table(audits: list[dict]) -> str:
     )
     return ('<table><caption>검사 요약</caption><thead><tr><th>항목</th>'
             f'<th>A</th><th>B</th></tr></thead><tbody>{body}</tbody></table>'
-            '<footer>GLB 재입력 검사는 경계 좌표와 삼각형 수를 비교합니다.</footer>')
+            '<footer>미검증은 이전 검수 기록에 단색 재질 대조 결과가 없음을 뜻합니다.</footer>')
 
 
 def build(args: argparse.Namespace) -> None:
@@ -277,7 +281,7 @@ function select(group, key) {
 }
 function showReference(key) {
   select("faces", key);
-  const caption = key === "sheet" ? "원본 시안" : "시안 · " + views[key];
+  const caption = key === "sheet" ? "참고 이미지" : "시안 · " + views[key];
   get("caption").textContent = get("zoomCaption").textContent = caption;
   for (const id of ["reference", "large"]) {
     get(id).src = reference[key];

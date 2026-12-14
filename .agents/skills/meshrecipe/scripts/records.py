@@ -6,10 +6,13 @@ import os
 import shutil
 import tempfile
 
+import material_check
+
 SCRIPTS = Path(__file__).resolve().parent
 SKILL = SCRIPTS.parent
 STAGES = ("base", "refined", "retry")
-VIEWS = ("front", "left", "right", "back", "angle", "roundtrip")
+REFERENCE_VIEWS = ("front", "left", "right", "back")
+VIEWS = (*REFERENCE_VIEWS, "angle", "roundtrip")
 
 
 def data_home():
@@ -90,6 +93,12 @@ def checked_spec(job):
     verify(job, spec["references"])
     if spec.get("inputs"):
         verify(job, spec["inputs"])
+    if spec.get("masks") and "inputs" in spec:
+        # silhouette.compare reads every recognized view present on disk.
+        for view in REFERENCE_VIEWS:
+            key = f"masks/{view}.png"
+            if (job / key).is_file() != (key in spec["inputs"]):
+                raise ValueError(f"작업 시작 후 비교할 마스크 목록이 바뀌었습니다  {key}")
     return spec
 
 
@@ -129,4 +138,5 @@ def result(job, stage):
     if (not audit["roundtrip"]["passed"] or audit["clipping_risk"]
             or (audit.get("locks") and not audit["locks"]["passed"])):
         raise ValueError(f"형상 검증 실패  {stage}")
+    material_check.require(audit, legacy="material_review" not in receipt)
     return root, receipt["label"], audit

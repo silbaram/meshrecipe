@@ -7,7 +7,8 @@ import re
 from tempfile import mkdtemp
 import sys
 
-from records import (data_home, SCRIPTS, STAGES, checked_spec, result, read, write, verify,
+from quality_gate import selection
+from records import (data_home, SCRIPTS, STAGES, checked_spec, read, write, verify,
                      digest, copy, atomic_text)
 
 ROOT = data_home() / "library"
@@ -130,20 +131,9 @@ def register(root, job, *, family=None, title=None, tags=None, description=None,
     spec = checked_spec(job)
     root = (root or job_library(spec)).resolve()
     final = job / "final"
-    selected = final / "selection.json"
-    if selected.is_file():
-        choice = read(selected)
-        if stage and stage != choice["stage"]:
-            raise ValueError("최종 채택한 단계만 등록할 수 있습니다.")
-        stage = choice["stage"]
-    if not stage:
-        raise ValueError("이전 형식의 작업은 --stage로 최종 채택 단계를 명시하세요.")
-    base, _, _ = result(job, "base")
-    picked, label, audit = result(job, stage)
-    for p in (picked / "model.blend", picked / "review" / "model.glb",
-              picked / "review" / "audit.json", picked / "review" / "angle.png"):
-        if digest(final / p.name) != digest(p):
-            raise ValueError(f"최종본과 선택 단계가 다릅니다  {p.name}")
+    stage, valid, _ = selection(job, legacy_stage=stage)
+    base = valid["base"][0]
+    picked, label, audit = valid[stage]
     family = slug(family or spec.get("family") or job.name)
     title = title or spec.get("title") or job.name
     tags = list(dict.fromkeys(tags or spec.get("tags", [])))

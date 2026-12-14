@@ -9,15 +9,17 @@ import sys
 import tomllib
 from tempfile import TemporaryDirectory, mkdtemp
 
+import budget
+import targets
 import library
 import quality_gate
-from records import (SCRIPTS, SKILL, data_home, STAGES, checked_spec, copy, digest, file_in, read,
-                     result, write)
+import material_check
+from records import (REFERENCE_VIEWS, SCRIPTS, SKILL, STAGES, checked_spec, copy, data_home,
+                     digest, file_in, read, result, write)
 
 AGENTS = SKILL / "roles"
 ROUTES = {"simple": ("prop_light", "prop_medium"), "precision": ("precision_high", "precision_xhigh")}
 LABEL = {"low": "Light", "medium": "Medium", "high": "High", "xhigh": "xHigh"}
-VIEWS = ("front", "left", "right", "back")
 
 
 def role(name):
@@ -57,17 +59,18 @@ def start(args):
             raise ValueError(f"PNG 또는 JPEG 원화가 필요합니다  {src}")
     masks = []
     if args.masks:
-        masks = [args.masks / (v + ".png") for v in VIEWS if (args.masks / (v + ".png")).is_file()]
+        masks = [args.masks / (v + ".png") for v in REFERENCE_VIEWS if (args.masks / (v + ".png")).is_file()]
         if not masks:
             raise ValueError("마스크 폴더에서 front, left, right, back PNG를 찾지 못했습니다.")
     title = args.title or job.name
     family = library.slug(args.family or (selected["family"] if selected and not args.part else job.name))
     tags = args.tag or (selected["tags"] if selected and not args.part else [])
-    query = " ".join([title, family, args.reason, *tags])
-    hits = [] if args.fresh else library.search(root, query)
+    hits = [selected] if selected else []
+    if not selected and not args.fresh:
+        hits = library.search(root, " ".join([title, family, args.reason, *tags]))
     job.mkdir(parents=True, exist_ok=False)
     refs = {}
-    for name, src in zip(VIEWS if args.views else ["sheet"], sources):
+    for name, src in zip(REFERENCE_VIEWS if args.views else ["sheet"], sources):
         path = Path("reference") / (name + src.suffix.lower())
         copy(src, job / path)
         refs[path.as_posix()] = digest(job / path)
@@ -86,6 +89,12 @@ def start(args):
                 inputs=inputs, masks=bool(masks), reuse=reuse, library=str(root),
                 fresh=args.fresh, save_library=not args.no_library,
                 matches=[m["id"] for m in hits])
+    purpose = getattr(args, "purpose", None)
+    if purpose or getattr(args, "tri_budget", None) is not None:
+        spec["tri_budget"] = args.tri_budget if args.tri_budget is not None else "auto"
+        if purpose:
+            spec["purpose"] = purpose
+        spec["optimization"] = targets.brief(spec["tri_budget"], purpose)
     write(job / "job.json", spec)
     print(job)
     print(json.dumps(spec, ensure_ascii=False, indent=2))
@@ -128,10 +137,10 @@ def prior_checks(work, name, supplied):
         return None
     try:
         prior = read(receipt)
-        if name not in prior["hashes"]:
-            return None
         source = file_in(work, prior["run"]) / name
-        if digest(source) == prior["hashes"][name]:
+        if name not in prior["hashes"] and not source.exists():
+            return None
+        if source.is_file() and digest(source) == prior["hashes"].get(name):
             return source
     except (OSError, TypeError, KeyError, ValueError):
         if not any(work.glob("v*/" + name)):
@@ -234,6 +243,7 @@ def run(args):
     invoke(exe, SCRIPTS / "review.py", ["--blend", blend, "--out", review, *review_args],
            target, target / "review.log")
     audit = read(review / "audit.json")
+    material_check.require(audit)
     if (not audit["roundtrip"]["passed"] or audit["clipping_risk"]
             or (audit.get("locks") and not audit["locks"]["passed"])):
         raise ValueError(f"형상, GLB 또는 카메라 범위를 확인하세요  {review}")
@@ -249,10 +259,15 @@ def run(args):
                         "--refined", str(review), "--reference", str(job / spec["reference"]),
                         "--labels", base_label, label, "--out", str(target / "compare.html")], check=True)
     checked_spec(job)
+    if "tri_budget" in spec:
+        costs = budget.stage_info(audit, spec, review / "model.glb")
+        write(target / "budget.json", costs)
+        print(json.dumps(costs, ensure_ascii=False))
     files = [p for p in target.rglob("*") if p.is_file() and p.suffix in
              {".blend", ".glb", ".png", ".md", ".html", ".py", ".json"}]
     hashes = {p.relative_to(target).as_posix(): digest(p) for p in files}
     write(record, dict(run=target.name, label=label, requested=args.executed_as, hashes=hashes,
+                       material_review=material_check.VERSION,
                        base_sha256=None if is_base else digest(base / "model.blend"),
                        base_receipt_sha256=None if is_base else digest(job / "base" / "result.json")),
           replace=args.recover)
@@ -286,6 +301,7 @@ def finish(args):
     entries += ["", "## 시안과 대조한 결과", "", args.visual, "", "## 확인 범위", "",
                 "각 GLB를 Blender로 다시 불러와 부품 이름, 삼각형 수와 경계 좌표를 비교했다.",
                 f"채택본에서 삼각형 형상을 대조한 부품 수  {audit['roundtrip'].get('geometry_checked_parts','미측정')}",
+                f"단색 재질·투명도  {material_check.summary(audit)}",
                 f"잠금 검사  {(audit.get('locks') or {}).get('checked', 0)}개",
                 f"접합부 검사  {len(audit.get('contacts', []))}쌍", "", args.limits]
     if spec.get("reference_kind") == "library_preview":
@@ -303,6 +319,11 @@ def finish(args):
     if warnings:
         entries += ["", " · ".join(warnings), "", args.accept_warning]
     entries += ["", "[검증 수치](audit.json)", "", f"채택 폴더  {pick.relative_to(job).as_posix()}", ""]
+    request = spec.get("tri_budget")
+    purpose = spec.get("purpose")
+    if request is not None:
+        key = targets.folder_name(request, purpose)
+        entries += [f"삼각형 예산 요청 {key} · 원본 작업의 경량화 보고서 경로  `optimized/{key}/report.md`", ""]
     final = job / "final"
     if final.exists() or final.is_symlink():
         raise FileExistsError(f"최종 폴더가 이미 있습니다  {final}")
@@ -320,25 +341,49 @@ def finish(args):
     (dst / "report.md").write_text("\n".join(entries), encoding="utf-8")
     dst.rename(final)
     print(final)
+    registration_error = None
     if spec.get("save_library", False) and not args.no_library:
         try:
             print("라이브러리 등록", library.register(None, job))
         except (OSError, KeyError, ValueError) as err:
-            raise ValueError(f"최종본 저장 완료. 등록만 library.py register --job 으로 재시도하세요  {err}") from err
+            registration_error = err
+            print("채택본 저장 완료. 등록만 library.py register --job 으로 재시도하세요.", file=sys.stderr)
+
+    if request is not None:
+        option = f" --purpose {purpose}" if purpose else ""
+        print(f'경량화 재시도  optimize --job "{job}"{option} --tri-budget {request} --out <새 폴더>')
+        if not budget.optimize(job, request, None, blender_exe, invoke, purpose):
+            raise SystemExit(3)
+    if registration_error:
+        raise ValueError(f"라이브러리 등록 실패  {registration_error}") from registration_error
+
+
+def optimize(args):
+    if args.tri_budget is None and not args.purpose:
+        raise ValueError("경량화에는 --purpose 또는 --tri-budget이 필요합니다.")
+    if not budget.optimize(args.job, args.tri_budget or "auto", args.out, blender_exe, invoke, args.purpose):
+        raise SystemExit(3)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor", help="Check Blender and bundled roles without writing files.")
-    for name, func in (("start", start), ("run", run), ("inspect", None), ("finish", finish)):
+    for name, func in (("start", start), ("run", run), ("inspect", None), ("finish", finish),
+                       ("optimize", optimize)):
         p = commands.add_parser(name)
         p.set_defaults(action=func)
         p.add_argument("--job", type=Path, required=True)
-        if name == "start":
+        if name in ("start", "optimize"):
+            p.add_argument("--purpose", choices=targets.PRESETS, help="사용 목적별 제작 밀도와 감축 목표")
+            p.add_argument("--tri-budget", type=budget.parse, metavar="N|auto",
+                           help="숫자는 용도보다 우선. auto는 용도에 맞추고 미지정 시 보호 외 30%% 감축")
+        if name == "optimize":
+            p.add_argument("--out", type=Path, help="새 출력 폴더 (기본 optimized/용도 또는 예산)")
+        elif name == "start":
             src = p.add_mutually_exclusive_group()
             src.add_argument("--reference", type=Path)
-            src.add_argument("--views", type=Path, nargs=4, metavar=tuple(VIEWS))
+            src.add_argument("--views", type=Path, nargs=len(REFERENCE_VIEWS), metavar=REFERENCE_VIEWS)
             p.add_argument("--route", choices=ROUTES, required=True)
             p.add_argument("--reason", required=True)
             for key in ("family","title","description"):

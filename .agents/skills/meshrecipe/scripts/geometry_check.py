@@ -170,7 +170,7 @@ def material_state(material):
                         l.to_node.name, l.to_socket.identifier) for l in tree.links)
     return (material.name_full, tuple(material.diffuse_color), tuple(material.specular_color),
             material.metallic, material.roughness, material.specular_intensity,
-            material.use_backface_culling, nodes, links)
+            material.use_backface_culling, material.surface_render_method, nodes, links)
 
 
 def mesh_state(obj, cache):
