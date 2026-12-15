@@ -173,6 +173,8 @@ def summary(stage, audit):
         count = audit["source"]["triangles"]
         geo = audit["geometry"]
         model = f"삼각형 {geo['before']:,} → {count:,}개" if geo else f"형상 유지 · 삼각형 {count:,}개"
+        if geo and len(geo.get("attempts", [])) > 1:
+            model += " · 감축 목표 " + " → ".join(f"{row['percent']}%" for row in geo["attempts"])
         size = f"결과 GLB {audit['glb']['bytes'] / 2**20:.2f} MiB"
     changed = sum(row["before"] != row["after"] for row in rows)
     limit = audit["texture_limit"]
@@ -227,6 +229,7 @@ def repack(args, blender_exe, invoke):
     print(json.dumps(dict(purpose=purpose, geometry="unchanged", triangles=audit["triangles"], texture_limit=limit,
                           images=len(audit["images"]), before=audit["before_glb"]["bytes"],
                           after=audit["after_glb"]["bytes"], passed=True), ensure_ascii=False))
+    return audit["glb_sha256"]
 
 
 def run(args, blender_exe, invoke, *, expected_sha=None):
@@ -286,3 +289,4 @@ def run(args, blender_exe, invoke, *, expected_sha=None):
     print(json.dumps(dict(objects=report["source"]["objects"], triangles=report["source"]["triangles"],
                           images=report["glb"]["embedded_images"], purpose=purpose, texture_limit=limit,
                           glb_bytes=report["glb"]["bytes"], passed=True), ensure_ascii=False))
+    return report["artifacts"]["model.glb"]

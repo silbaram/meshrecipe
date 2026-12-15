@@ -15,7 +15,7 @@ description: "블렌더(Blender)에서 특정 사물을 3D로 제작·수정·�
 - **지정한 외부 모델의 부분 수정**은 [원본 사본에서 대조](references/run.md#외부-모델의-부분-수정)를 따른다. 지정한 원형을 다른 모델로 대체하지 않는다.
 - **검색·버전 관리**는 [로컬 모델과 코드](references/library.md), **부품 추천·조립·저장소 연결**은 [부품 재사용](references/parts.md)을 따른다. 검색이나 다운로드만으로 외부 코드를 실행하거나 업로드하지 않는다.
 - **기존 결과의 후속 작업**은 제작 단계를 반복하지 않는다. [단색 .blend의 GLB 재출력과 투명도 검사](references/materials.md), [재질 선택·웹 프롬프트·수신 폴더](references/material-plan.md), [UV와 보유 맵 적용](references/texture.md) 중 요청한 작업부터 이어간다.
-- **경량화**는 [용도별 예산](references/budget.md)을 따른다. 채택 작업은 `optimize --job`, [내장 이미지가 있는 정적 GLB](references/texture.md)는 `optimize --glb`를 쓴다. 후자는 형상을 유지하고 삼각형 상한만 확인한다.
+- **경량화**는 [용도별 예산](references/budget.md)을 따른다. 채택 작업은 `optimize --job`, [기존 정적 GLB](references/texture.md)는 형상을 유지하는 `optimize --glb`를 쓴다. 게임용 최적화 시 가동부·교체 부품·분류가 불확실한 부품을 분리 목록에 넣고 [고정 메시 병합](references/budget.md#고정-메시-병합)을 적용한다. 분리본과 함께 병합본 또는 생략 사유를 전달한다.
 - 프로젝트 자동 선택을 요청한 경우에만 [프로젝트 규칙](assets/modeling-project.md)을 해당 `AGENTS.md`에 중복 없이 반영한다. 기존 지시와 전역 설정은 유지한다.
 
 ## 새 모델과 등록 모델의 변형

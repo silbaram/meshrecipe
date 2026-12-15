@@ -35,6 +35,9 @@ def two_materials(source, small, destination):
     binary = source.read_bytes()[-length:]
     paint, = doc["materials"]
     cube = deepcopy(paint)
+    if not small:
+        paint.pop("name", None)
+        cube.pop("name", None)
     doc["materials"].append(cube)
     prim, = (prim for mesh in doc["meshes"] for prim in mesh["primitives"]
              if doc["accessors"][prim["indices"]]["count"] == 36)
@@ -120,8 +123,14 @@ def test_light(root):
     cli("optimize", "--glb", close / "model.glb", "--purpose", "light", "--out", root / "fail", code=2)
     assert not (root / "fail").exists()
     repack = root / "repacked"
-    cli("optimize", "--glb", close / "model.glb", "--purpose", "standard", "--out", repack)
+    cli("optimize", "--glb", close / "model.glb", "--purpose", "standard", "--out", repack,
+        "--merge-static", "all")
     packed = read(repack / "audit.json")
+    batch = read(repack / "merged/audit.json")
+    assert batch["passed"] and batch["roundtrip"]["passed"] and batch["kept"] == []
+    assert batch["before"]["primitives"] == 2 and batch["after"]["primitives"] == 1
+    assert batch["after"]["triangles"] == packed["triangles"] and batch["checks"]["image_bytes_equal"]
+    assert digest(repack / "model.glb") == batch["source_sha256"]
     assert packed["triangles"] == receipt["before_triangles"] and packed["roundtrip"]["passed"]
     assert packed["images"][0]["after"] == [1024, 512] and packed["after_glb"]["bytes"] < packed["before_glb"]["bytes"]
     cli("optimize", "--glb", glb, "--purpose", "hero", "--out", root / "unchanged")
@@ -135,7 +144,10 @@ def test_light(root):
         fixture = root / f"{label}.glb"
         two_materials(close / "model.glb", second_image, fixture)
         saved[fixture] = digest(fixture)
-        cli("optimize", "--glb", fixture, "--purpose", "standard", "--out", root / label)
+        cli("optimize", "--glb", fixture, "--purpose", "standard", "--out", root / label,
+            "--merge-static", "all")
+        merged = read(root / label / "merged/audit.json")
+        assert merged["passed"] and merged["roundtrip"]["after"]["materials"] == 2
         audited = read(root / label / "audit.json")
         assert audited["roundtrip"]["image_bindings"] == 2
         assert [row["after"] for row in audited["images"]] == expected, audited["images"]

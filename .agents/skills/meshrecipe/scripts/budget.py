@@ -10,7 +10,7 @@ import quality_gate
 import glb_stats
 import material_check
 import targets
-from records import SCRIPTS, VIEWS, checked_spec, copy, digest, read, verify, write
+from records import SCRIPTS, VIEWS, checked_spec, copy, digest, file_in, read, verify, write
 import silhouette
 
 
@@ -46,8 +46,18 @@ def selected(job):
     return spec, root, audit, fingerprint
 
 
-def _cache_folder(job, request, purpose, evidence, original):
+def _check_plan(record, expected, goals):
+    keys = ("request", "purpose", "priority", "before_triangles", "protected", "protected_triangles",
+            "source_sha256", "evidence")
+    if (any(record.get(k) != expected[k] for k in keys)
+            or (record.get("target_percent"), record.get("budget")) not in goals):
+        raise ValueError("경량화 기록과 현재 채택본 또는 예산이 다릅니다.")
+
+
+def _cache_folder(job, expected):
     """Leave interrupted Blender runs intact. Never skip a completed or altered receipt."""
+    request, purpose = expected["request"], expected["purpose"]
+    schedule = list(reduction_steps(expected))
     key = targets.folder_name(request, purpose)
     attempt = 0
     while True:
@@ -55,16 +65,25 @@ def _cache_folder(job, request, purpose, evidence, original):
         receipt = folder / "result.json"
         if folder.resolve() != folder or receipt.resolve() != receipt:
             raise ValueError("경량본 폴더 또는 검증 기록이 다른 위치를 가리킵니다.")
-        if not folder.exists() or receipt.exists():
+        if not folder.exists():
             return folder
+        legacy = receipt.exists()
+        if legacy:
+            old = read(receipt)
+            # A pre-retry rejection cannot serve as a cache hit. Preserve its evidence
+            # and run the full policy once in a sibling. Never retry a changed receipt.
+            if not (request == "auto" and purpose in targets.PRESETS and "attempts" not in old
+                    and old.get("published") is False and old.get("status") in {"rejected", "over_budget", "unchanged"}):
+                return folder
+            verify(folder, old["hashes"])
+            if "trial/plan.json" not in old["hashes"]:
+                raise ValueError("이전 경량화 실패 기록에 계획이 없습니다.")
+            _check_plan(old, expected, schedule[:1])
         plan_file = folder / "trial/plan.json"
         if (plan_file.resolve() != plan_file or not plan_file.is_file()
                 or any((folder / filename).exists() for filename in ("model.blend", "model.glb"))):
             raise ValueError(f"경량화 기록이 없는 폴더입니다. 기존 파일을 확인하세요  {folder}")
-        old = read(plan_file)
-        if (old.get("request"), old.get("purpose"), old.get("evidence"), old.get("source_sha256")) != (
-                request, purpose, evidence, original):
-            raise ValueError(f"중단된 경량화 작업의 원본 또는 예산이 다릅니다  {folder}")
+        _check_plan(read(plan_file), expected, schedule[:1] if legacy else schedule)
         attempt += 1
 
 
@@ -73,18 +92,34 @@ def for_texture(job, request, purpose, blender_exe, invoke):
     _, picked, audit, evidence = selected(job)
     expected = plan(audit, request, purpose)
     original = digest(picked / "model.blend")
-    folder = _cache_folder(job, request, purpose, evidence, original)
+    expected.update(source_sha256=original, evidence=evidence)
+    folder = _cache_folder(job, expected)
     if not folder.exists() and not optimize(job, request, folder, blender_exe, invoke, purpose):
         raise SystemExit(3)
     result = read(folder / "result.json")
-    if (result.get("evidence") != evidence or result.get("source_sha256") != original
-            or any(result.get(k) != expected[k] for k in ("request", "purpose", "budget", "before_triangles"))
-            or result.get("protected") != expected["protected"]):
-        raise ValueError("경량화 기록과 현재 채택본 또는 예산이 다릅니다.")
+    schedule = list(reduction_steps(expected))
+    _check_plan(result, expected, schedule[:1])
     before = expected["before_triangles"]
     summary = dict(request=request, purpose=purpose, budget=expected["budget"], before=before,
                    folder=folder.relative_to(job).as_posix(),
                    after=result["after_triangles"], status=result["status"], original_sha256=original)
+    attempts = result.get("attempts", [])
+    if (not isinstance(attempts, list) or len(attempts) > len(schedule)
+            or ("attempts" in result and result["published"] and not attempts)
+            or any(not isinstance(a, dict) or (a.get("percent"), a.get("budget")) != schedule[i]
+                   for i, a in enumerate(attempts))
+            or any(a.get("status") not in {"unchanged", "over_budget", "rejected"} for a in attempts[:-1])
+            or attempts and (attempts[-1].get("status") != result["status"]
+                             or attempts[-1].get("triangles") != summary["after"])):
+        raise ValueError("감축 시도 기록과 최종 결과가 다릅니다.")
+    # A pre-retry success has no attempts array and exactly one original plan.
+    plans = [f"rejected-{row['percent']}/trial/plan.json" for row in attempts[:-1]] + ["trial/plan.json"]
+    for i, key in enumerate(plans):
+        if key not in result["hashes"]:
+            raise ValueError("감축 계획의 검증 해시가 없습니다.")
+        _check_plan(read(file_in(folder, key)), expected, schedule[i:i+1])
+    if attempts:
+        summary["attempts"] = attempts
     if (result["status"] == "already_within" and result["published"] is False
             and summary["after"] == before <= expected["budget"]):
         verify(folder, {"trial/plan.json": result["hashes"]["trial/plan.json"]})
@@ -205,27 +240,69 @@ def verdict(config, after, original, reduced):
     return "met", "예산과 형상 검사를 통과한 별도 경량본을 저장했습니다."
 
 
+def reduction_steps(info):
+    """A preset permits softer targets within its range. Explicit ceilings never move."""
+    yield info.get("target_percent"), info["budget"]
+    if info["priority"] != "purpose":
+        return
+    before = info["before_triangles"]
+    adjustable = before - info["protected_triangles"]
+    last = info["budget"]
+    for percent in range(info["target_percent"] - 5, max(0, info["range_percent"][0] - 1), -5):
+        goal = before - max(info["min_save"], adjustable * percent // 100)
+        if last < goal < before:
+            yield percent, goal
+            last = goal
+
+
+def _archive(work, review, percent):
+    """Leave the root plan readable even if Windows interrupts a move."""
+    folder = work.parent / f"rejected-{percent}"
+    if any(p.resolve() != p for p in (work, review, work / "plan.json")):
+        raise ValueError("경량화 후보 폴더 경로가 바뀌었습니다.")
+    folder.mkdir()
+    copy(work / "plan.json", folder / "trial/plan.json")
+    for path in list(work.iterdir()):
+        if path.name != "plan.json":
+            path.rename(folder / "trial" / path.name)
+    if review.exists():
+        review.rename(folder / "review")
+        path = folder / "review/audit.json"
+        if path.is_file() and path.resolve() == path:
+            audit = read(path)
+            if "blend" in audit:
+                audit["blend"] = str(folder / "trial/model.blend")
+                write(path, audit, replace=True)
+
+
+def output_folder(job, spec, destination):
+    folder = destination.resolve()
+    if spec.get("library") and folder.is_relative_to(Path(spec["library"]).resolve()):
+        raise ValueError("원본 라이브러리 밖의 출력 경로를 선택하세요.")
+    if folder.is_relative_to(job) and not folder.is_relative_to(job / "optimized"):
+        raise ValueError("작업 내부 출력은 optimized 아래에만 저장합니다.")
+    return folder
+
+
 def optimize(job, request, out, blender_exe, invoke, purpose=None):
     """Never modify final, its source stages, or the library. Publish the receipt last."""
     spec, picked, original, evidence = selected(job)
     info = plan(original, request, purpose)
     if purpose and purpose == spec.get("purpose"):
         info["texture_limit"] = targets.texture_limit(purpose, spec.get("optimization", {}).get("texture_limit"))
-    folder = (out or job / "optimized" / targets.folder_name(request, purpose)).resolve()
+    folder = output_folder(job, spec, out or job / "optimized" / targets.folder_name(request, purpose))
     if (info["protected_triangles"] < info["budget"] < info["before_triangles"]
             and ("{" in str(folder) or "}" in str(folder))):
         raise ValueError("Blender 렌더 경로에 중괄호를 사용할 수 없습니다. --out으로 새 폴더를 지정하세요.")
-    if spec.get("library") and folder.is_relative_to(Path(spec["library"]).resolve()):
-        raise ValueError("원본 라이브러리 밖의 출력 경로를 선택하세요.")
-    if (out is None or folder.is_relative_to(job)) and not folder.is_relative_to(job / "optimized"):
-        raise ValueError("작업 내부 출력은 optimized 아래에만 저장합니다.")
+    if out is None and not folder.is_relative_to(job / "optimized"):
+        raise ValueError("기본 경량본 경로가 작업 폴더 밖을 가리킵니다.")
     folder.mkdir(exist_ok=False, parents=True)
     work = folder / "trial"
     work.mkdir()
     info.update(source_sha256=digest(picked / "model.blend"), evidence=evidence)
     write(work / "plan.json", info)
     before, budget = info["before_triangles"], info["budget"]
-    outcome = dict(info, after_triangles=before, silhouette_iou={})
+    outcome = dict(info, after_triangles=before, silhouette_iou={}, attempts=[])
 
     def complete(status, message):
         outcome.update(status=status, reason=message)
@@ -253,6 +330,10 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
         report += ["", f"목표 {budget:,}개 · 보호 {info['protected_triangles']:,}개 · 보호 외 {editable:,}개",
                    "", f"채택본 {before:,} → {name} {after:,}개 (전체 {1-after/before:.2%} 감축, 보호 외 {pct:.2%})",
                    "", "원본과 라이브러리는 유지했습니다. 수치는 정적 메시 기준입니다."]
+        if len(outcome["attempts"]) > 1:
+            report += ["", "## 감축률 재시도", ""]
+            for row in outcome["attempts"]:
+                report.append(f"- 목표 {row['percent']}% · 후보 {row['triangles']:,}개 · {row['status']} · {row['reason']}")
         if "after_glb" in outcome:
             a, b = outcome["before_glb"], outcome["after_glb"]
             report += ["", "| GLB | 채택본 | " + name + " | 변화율 |", "| --- | ---: | ---: | ---: |"]
@@ -286,6 +367,47 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
     if info["protected_triangles"] >= budget:
         return complete("unchanged", "보호 부품만으로 예산을 채워 원본을 유지합니다.")
     exe = blender_exe()
+    review = folder / "review"
+    for percent, goal in reduction_steps(info):
+        if outcome["attempts"]:
+            previous = outcome["attempts"][-1]["percent"]
+            _archive(work, review, previous)
+            trial = dict(info, budget=goal, target_percent=percent)
+            # Don't immediately accept the same coarse bevel that failed QA.
+            # Leave the preset band intact when judging the new result.
+            for row in outcome["attempts"]:
+                if row["status"] == "rejected" and row["triangles"] < goal:
+                    trial["max_save"] = min(trial["max_save"], before - row["triangles"] - 1)
+            write(work / "plan.json", trial, replace=True)
+            print(f"감축 재시도  {previous}% → {percent}% · 원본에서 다시 계산")
+        metrics = dict(after_triangles=before, silhouette_iou={})
+        status, message = _candidate(picked, original, info, work, review, exe, invoke, metrics)
+        _, current, _, fingerprint = selected(job)
+        if current != picked or fingerprint != evidence or digest(picked / "model.blend") != info["source_sha256"]:
+            raise ValueError("경량화 도중 원본 검증 기록이 변경됐습니다.")
+        outcome["attempts"].append(dict(percent=percent, budget=goal, status=status,
+                                        triangles=metrics["after_triangles"], reason=message))
+        if status in {"met", "within_range"}:
+            break
+    outcome.update(metrics)
+    if "after_glb" not in outcome or status == "rejected":
+        return complete(status, message)
+    # Both comparisons use the same alpha background, even for RGB-only jobs.
+    baseline = work / "baseline"
+    for name in ("audit.json", "roundtrip.png"):
+        copy(picked / "review" / name, baseline / name)
+    subprocess.run([sys.executable, "-B", str(SCRIPTS / "compare.py"),
+                    "--base", str(baseline), "--refined", str(review),
+                    "--reference", str(job / spec["reference"]), "--labels", "채택본", "경량 후보",
+                    "--out", str(folder / "compare.html")], check=True)
+    if status in {"met", "within_range"}:
+        copy(work / "model.blend", folder / "model.blend")
+        copy(review / "model.glb", folder / "model.glb")
+    return complete(status, message)
+
+
+def _candidate(picked, original, info, work, review, exe, invoke, outcome):
+    """Start each trial from the selection. Evaluate using the original limits."""
     with TemporaryDirectory(dir=work) as scratch:
         src = Path(scratch) / "source.blend"
         copy(picked / "model.blend", src)
@@ -294,8 +416,7 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
             raise ValueError("경량화 입력 사본이 변경됐습니다.")
     changes = read(work / "changes.json")
     if not changes["changed"]:
-        return complete("unchanged", "표면 오차 기준 안에서 줄일 수 있는 부품이 없습니다.")
-    review = folder / "review"
+        return "unchanged", "표면 오차 기준 안에서 줄일 수 있는 부품이 없습니다."
     args = ["--blend", work / "model.blend", "--out", review, "--alpha",
             "--frame", picked / "review/frame.json"]
     keep = sorted(set(info["protected"]) | set(changes["kept"]))
@@ -310,14 +431,16 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
         if not (review / "audit.json").is_file():
             raise
         failed = read(review / "audit.json")
+        if "source" in failed:
+            outcome["after_triangles"] = failed["source"]["triangles"]
+        elif all("before" in row and "after" in row for row in changes["changed"]):
+            outcome["after_triangles"] -= sum(row["before"] - row["after"] for row in changes["changed"])
         if (failed.get("materials") or {}).get("passed") is False:
-            return complete("rejected", "GLB 재질·투명도 검사를 통과하지 못해 원본을 유지합니다.")
+            return "rejected", "GLB 재질·투명도 검사 실패"
         if any((failed.get(k) or {}).get("passed") is False for k in ("locks", "roundtrip")):
-            return complete("rejected", "잠금 또는 GLB 재입력 검사를 통과하지 못해 원본을 유지합니다.")
+            return "rejected", "잠금 또는 GLB 재입력 검사 실패"
         raise
     audit = read(review / "audit.json")
-    if (selected(job)[3] != evidence or digest(job / "final/model.blend") != info["source_sha256"]):
-        raise ValueError("경량화 도중 원본 검증 기록이 변경됐습니다.")
     for side, file in (("before", picked / "review/model.glb"), ("after", review / "model.glb")):
         outcome[side + "_glb"] = glb_stats.measure(file)
         outcome[side + "_glb_bytes"] = outcome[side + "_glb"]["bytes"]
@@ -326,22 +449,10 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
         material_check.require(audit)
         validate(original, audit, info, changes)
         outcome["material_review"] = material_check.summary(audit)
-        scores = measure(work, review)
-        outcome["silhouette_iou"] = scores
-        if min(scores.values()) < .995:
-            raise ValueError("채택본 대비 시점별 외곽 일치도 99.5% 미달")
     except ValueError as exc:
-        return complete("rejected", f"검사 실패로 원본을 유지합니다. {exc}")
-    # Same alpha background for the five comparison renders, even on RGB-only jobs.
-    baseline = work / "baseline"
-    for name in ("audit.json", "roundtrip.png"):
-        copy(picked / "review" / name, baseline / name)
-    subprocess.run([sys.executable, "-B", str(SCRIPTS / "compare.py"),
-                    "--base", str(baseline), "--refined", str(review),
-                    "--reference", str(job / spec["reference"]), "--labels", "채택본", "경량 후보",
-                    "--out", str(folder / "compare.html")], check=True)
-    status, message = verdict(info, outcome["after_triangles"], outcome["before_glb"], outcome["after_glb"])
-    if status in {"met", "within_range"}:
-        copy(work / "model.blend", folder / "model.blend")
-        copy(review / "model.glb", folder / "model.glb")
-    return complete(status, message)
+        return "rejected", f"검사 실패로 원본을 유지합니다. {exc}"
+    scores = measure(work, review)
+    outcome["silhouette_iou"] = scores
+    if min(scores.values()) < .995:
+        return "rejected", "채택본 대비 시점별 외곽 일치도 99.5% 미달"
+    return verdict(info, outcome["after_triangles"], outcome["before_glb"], outcome["after_glb"])

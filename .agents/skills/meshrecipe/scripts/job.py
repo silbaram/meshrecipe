@@ -10,6 +10,7 @@ import tomllib
 from tempfile import TemporaryDirectory, mkdtemp
 
 import budget
+import batch
 import assembly
 import catalog
 import part_groups
@@ -415,6 +416,37 @@ def finish(args):
 
 
 def optimize(args):
+    if args.merge_static is None:
+        return _optimize(args)
+    if not args.out:
+        raise ValueError("고정 부품 병합에는 --out으로 새 폴더를 지정하세요.")
+    keep = batch.protected(args.merge_static, args.job)
+    if (not (args.purpose or args.texture_limit or args.tri_budget or args.manifest or args.pack)
+            and args.uv == "auto" and args.size == 800):
+        if args.glb:
+            return batch.publish(args.glb, args.out, keep, blender_exe, invoke)
+        spec = checked_spec(args.job)
+        if not (spec.get("purpose") or spec.get("tri_budget")):
+            budget.output_folder(args.job, spec, args.out)
+            return _batch_final(args, args.out, keep)
+    expected = _optimize(args)
+    if args.job and not (args.manifest or args.pack):
+        receipt = read(args.out / "result.json")
+        if receipt["status"] == "already_within":
+            return _batch_final(args, args.out / "merged", keep)
+        expected = receipt["hashes"]["model.glb"]
+    if not expected:
+        raise ValueError("앞 단계에서 검증한 GLB 해시가 없습니다.")
+    batch.publish(args.out / "model.glb", args.out / "merged", keep, blender_exe, invoke, expected_sha=expected)
+
+
+def _batch_final(args, out, keep):
+    _, picked, _, _ = budget.selected(args.job)
+    batch.publish(args.job / "final/model.glb", out, keep, blender_exe, invoke,
+                  expected_sha=digest(picked / "review/model.glb"))
+
+
+def _optimize(args):
     if args.glb:
         return texture.repack(args, blender_exe, invoke)
     if args.manifest or args.pack:
@@ -458,6 +490,8 @@ def main():
                            help="숫자는 용도보다 우선. auto는 용도에 맞추고 미지정 시 보호 외 30%% 감축")
         if name == "optimize":
             p.add_argument("--out", type=Path, help="새 출력 폴더 (기본 optimized/용도 또는 예산)")
+            p.add_argument("--merge-static", metavar="JSON|all",
+                           help="분리할 노드 이름 목록 파일 또는 모두 고정이면 all. 별도 GLB 발행")
         elif name == "start":
             src = p.add_mutually_exclusive_group()
             src.add_argument("--reference", type=Path)
