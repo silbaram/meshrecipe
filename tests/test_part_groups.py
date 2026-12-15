@@ -92,6 +92,22 @@ class CategoryTest(TestCase):
             self.assertEqual(self.cli("장식", "--category", "미등록")["status"], "abstain")
             self.assertEqual(len(self.query("장식", category="손잡이")), 8)
 
+    def test_category_aliases_in_phrases(self):
+        self.rows[:] = [row(1, "panel", "hinge"), row(2, "pull", "handle"), row(3, "lock", "latch")]
+        dbpath = catalog.index(self.home, self.library, force=True)
+        for fallback in (False, True):
+            if fallback:
+                with closing(sqlite3.connect(dbpath)) as db, db:
+                    db.execute("UPDATE v1 SET fts=0")
+            for text, category in [("경첩 추천", "hinge"), ("힌지를 찾아줘", "hinge"),
+                                   ("노브 추천", "handle"), ("빗장 추천", "latch")]:
+                with self.subTest(text=text, fallback=fallback):
+                    hits = self.query(text)
+                    self.assertEqual([m["category"] for m in hits], [category])
+                    self.assertEqual(hits, self.query(category))
+                    self.assertEqual(hits, self.query(text, category=category))
+            self.assertFalse(self.query("경첩 추천", category="latch"))
+
     def test_job_category_and_hidden_second_page(self):
         self.prepare()
         path, spec, _ = self.start("장식", "--part-category", "손잡이")

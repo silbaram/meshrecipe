@@ -40,14 +40,27 @@ SHAPES = {
     "urethane": r"우레탄|\b(?:pu|polyurethane)\b",
     "steel": r"강철|철제|쇠바퀴|\bsteel\b",
 }
+# Use the same nouns for category routing, indexed metadata and phrases.
+# Associative hints such as spokes must not independently force a category.
+PART_ALIASES = {
+    "handle": ("handle", "handles", "handgrip", "knob", "knobs", "손잡이", "핸들", "노브"),
+    "latch": ("latch", "latches", "clasp", "catch", "걸쇠", "잠금쇠", "래치", "빗장"),
+    "hinge": ("hinge", "hinges", "경첩", "힌지", "정첩"),
+    "wheel": ("wheel", "wheels", "tyre", "tire", "바퀴", "차륜", "타이어", "휠"),
+    "visor": ("visor", "바이저", "눈창"),
+}
+PART_PATTERNS = {
+    name: "|".join(rf"\b{word}\b" if word.isascii() else
+                   r"(?<!스크)래치" if word == "래치" else word for word in aliases)
+    for name, aliases in PART_ALIASES.items()
+}
+PART_BY_ALIAS = {alias: name for name, aliases in PART_ALIASES.items() for alias in aliases}
 OTHER = {
-    "wheel": r"바퀴|타이어|차륜|휠|스포크|\b(?:wheels?|tyres?|tires?|spokes?)\b",
-    "latch": r"걸쇠|잠금쇠|(?<!스크)래치|\b(?:latch(?:es)?|clasp)\b",
-    "handle": r"손잡이|\bhandles?\b",
+    **PART_PATTERNS,
+    "wheel": PART_PATTERNS["wheel"] + r"|스포크|\b(?:tyres|tires|spokes?)\b",
     "toolbox": r"공구함|정비함|\btoolbox\b",
     "crate": r"상자|컨테이너|\b(?:crate|box|container)\b",
     "robot": r"로봇|\brobot\b",
-    "visor": r"바이저|눈창|\bvisor\b",
     "hub": r"허브(?!캡)|\bhubs?\b",
     "bolt": r"볼트|\bbolts?\b",
     "rim": r"(?<![가-힣])림|\brims?\b",
@@ -66,7 +79,7 @@ SPOKES = re.compile(
     rf"|(?:스포크|바퀴살|(?<![가-힣])살|spokes?\b)(?:이|은|는|가)?\s*"
     rf"(?:(?:꼭|총|딱|정확히|exactly)\s*)?({NUM})(?=개|[ \-.,]|$)")
 GENERIC = {"wheel", "rim", "tread", "hub", "bolt", "industrial"}
-PART_NAMES = {"wheel", "latch", "handle", "visor"}
+PART_NAMES = PART_ALIASES.keys()
 # A synonym should not count once in its canonical form and again as a raw token.
 ALIASES = re.compile("|".join(f"(?:{rx.pattern})" for rx in PATTERNS.values()))
 STOP = set("""a an the i am it with in at to of for me find need want looking please show that this from
@@ -91,7 +104,8 @@ def features(text, counts=None):
         tags.add(f"spokes{count}")
     if any(w.startswith("spokes") and w != "spokes0" for w in tags):
         tags.add("spoked")
-    words = (SUFFIX.sub("", s) for s in WORD.findall(text))
+    # Preserve complete nouns such as 손잡이 before stripping Korean particles.
+    words = (SUFFIX.sub("", s) for s in WORD.findall(text) if s not in PART_BY_ALIAS)
     terms = dict.fromkeys(w for w in words if len(w) > 1 and w not in STOP
                           and not w.isdecimal() and not ALIASES.fullmatch(w))
     return tags, set(list(terms)[:48]) - tags

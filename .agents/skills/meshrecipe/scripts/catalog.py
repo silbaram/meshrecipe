@@ -71,7 +71,7 @@ def metadata(home, root):
 
 
 def fingerprint(home, root):
-    sig = sha256(b"catalog-v4\0" + str(root.resolve()).encode())
+    sig = sha256(b"catalog-v5\0" + str(root.resolve()).encode())
     for directory, pattern in ((root / "items", "*-v*/manifest.json"),
                                (home / "parts", "*-v*/state.json"), (home / "parts", "*-v*/manifest.json"),
                                (home / "sources", "*.json")):
@@ -118,8 +118,6 @@ def index(home, root, force=False):
                                  *m["parts"], *m.get("components", []), *m.get("parameters", {})]).casefold()
                 hints = suggestions.index_terms(text, m)
                 category = part_groups.category(m["category"]) if m["kind"] == "part" else None
-                if category in part_groups.NAMES:
-                    hints += " " + category
                 db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?)",
                            (m["key"], m["source"], m["kind"], text, hints, json.dumps(m, ensure_ascii=False),
                             category, part_groups.design(m)))
@@ -229,8 +227,7 @@ def suggest(home, root, query, *, source=None, kind="part", params=None, exclude
             category=None, variants=False):
     """Return up to eight distinct review hints without fetching or opening previews."""
     query = query[:4096]
-    noun = part_groups.normalized(query)
-    plan = suggestions.features(part_groups.ALIASES.get(noun, query))
+    plan = suggestions.features(query)
     terms = sorted(plan[0] | plan[1])
     if not terms:
         return []
@@ -370,8 +367,9 @@ def auto_refresh(home, *, now=None):
             old = sources.get_source(home, option.stem)
             if (old["repo"], old["ref"]) != (policy["repo"], policy["ref"]):
                 raise ValueError("자동 갱신 대상이 변경됐습니다.")
-            sources.sync(home, option.stem, old["repo"], old["ref"])
+            # Count attempts so that an offline source cannot delay every job.
             write(path, dict(policy, last=now), replace=True)
+            sources.sync(home, option.stem, old["repo"], old["ref"])
         except (OSError, TypeError, KeyError, ValueError) as err:
             failures.append(f"{option.stem}  {err}")
     return failures

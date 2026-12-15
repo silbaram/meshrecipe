@@ -18,7 +18,7 @@ GEOMETRY_NOTE = (
     "Does not compare shading normals, UVs or materials across GLB."
 )
 CONTACT_NOTE = (
-    "Reimported GLB, requested pairs only, Blender world units. BVH surface triangle overlaps "
+    "Reimported GLB, requested pairs only, source world units. BVH surface triangle overlaps "
     "can include touching faces and miss containment or coplanar contact. Without an overlap, "
     "the minimum bidirectional vertex-to-surface distance is a sampled upper bound. "
     "Edge-to-edge gaps can be smaller. This does not certify fit, penetration depth or motion."
@@ -189,9 +189,16 @@ def mesh_state(obj, cache):
     )
 
 
+def meters_per_unit(scene):
+    """Match the scale used to bake Blender world coordinates into a metric GLB."""
+    units = scene.unit_settings
+    return units.scale_length if units.system != "NONE" else 1.0
+
+
 def lock_snapshot(names, renderable):
     """Read both editable data and evaluated effects before the review snapshot renames IDs."""
     graph = bpy.context.evaluated_depsgraph_get()
+    scale = meters_per_unit(bpy.context.scene)
     cache, result = {}, {}
     for name in names:
         obj = bpy.context.view_layer.objects.get(name)
@@ -201,6 +208,7 @@ def lock_snapshot(names, renderable):
         state = mesh_state(obj, cache)
         state.update({"evaluated_" + k: v for k, v in mesh_state(evaluated, cache).items()})
         state["world_transform"] = tuple(tuple(row) for row in evaluated.matrix_world)
+        state["meters_per_unit"] = scale
         state["modifiers"] = [(m.type, m.show_viewport, m.show_render) for m in obj.modifiers]
         # Include collection-level render exclusions even when the mesh itself stays visible.
         state["visibility"] = (obj.visible_get(), obj.hide_render, obj in renderable)
@@ -220,12 +228,12 @@ def compare_locks(baseline, names, original, current):
     return dict(baseline=str(baseline), passed=not (missing_baseline or missing_refined or changes),
                 checked=len(checked), names=names, missing_baseline=missing_baseline,
                 missing_refined=missing_refined, changed=changes,
-                note="Exact active-layer mesh, evaluated geometry, world matrix and plain material "
+                note="Exact active-layer mesh, evaluated geometry, world matrix, unit scale and plain material "
                      "comparison at saved frames. Excludes animation, external files and shader behavior.")
 
 
-def contact_checks(scene, pairs):
-    """Use a world-space mesh snapshot. Distances and tolerances must share its units."""
+def contact_checks(scene, pairs, *, unit_scale=1.0):
+    """Use the requested units. A source unit spans unit_scale units in the snapshot."""
     cache = {}
 
     def tree(mesh):
@@ -252,8 +260,8 @@ def contact_checks(scene, pairs):
             else:
                 distance = min(gap(m, right), gap(n, left))
                 if math.isfinite(distance):
-                    estimate = distance
-                    status = "gap" if distance > pair["tolerance"] else "near"
+                    estimate = distance / unit_scale
+                    status = "gap" if estimate > pair["tolerance"] else "near"
                 else:
                     status = "indeterminate"
         rows.append(dict(pair, status=status, overlap_pairs=count, gap_estimate=estimate))

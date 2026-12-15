@@ -15,14 +15,15 @@ import catalog
 import part_groups
 import sqlite3
 import targets
+import texture
+import material_plan
 import library
 import quality_gate
 import material_check
-from records import (REFERENCE_VIEWS, SCRIPTS, SKILL, STAGES, checked_spec, copy, data_home,
-                     digest, file_in, read, result, write)
+from records import (REFERENCE_VIEWS, ROUTES, SCRIPTS, SKILL, STAGES, checked_audit, checked_spec,
+                     copy, data_home, digest, file_in, read, result, write)
 
 AGENTS = SKILL / "roles"
-ROUTES = {"simple": ("prop_light", "prop_medium"), "precision": ("precision_high", "precision_xhigh")}
 LABEL = {"low": "Light", "medium": "Medium", "high": "High", "xhigh": "xHigh"}
 
 
@@ -37,9 +38,7 @@ def role(name):
 def start(args):
     job = args.job
     root = args.library.resolve()
-    agents = [role(n) for n in ROUTES[args.route]]
-    analyst = role("analyze_medium" if args.route == "simple" else "analyze_high")
-    reviewer = role("qa_medium" if args.route == "simple" else "qa_high")
+    analyst, *agents, reviewer = map(role, ROUTES[args.route])
     if (args.part or args.from_code) and not args.reuse:
         raise ValueError("--part와 --from-code에는 --reuse ID가 필요합니다.")
     if args.part and args.from_code:
@@ -122,11 +121,14 @@ def start(args):
         write(job / "catalog-more.json", extra_hits)
         spec["catalog_more"] = "catalog-more.json"
     purpose = getattr(args, "purpose", None)
+    limit = getattr(args, "texture_limit", None)
     if purpose or getattr(args, "tri_budget", None) is not None:
         spec["tri_budget"] = args.tri_budget if args.tri_budget is not None else "auto"
         if purpose:
             spec["purpose"] = purpose
         spec["optimization"] = targets.brief(spec["tri_budget"], purpose)
+    if limit:
+        spec.setdefault("optimization", {})["texture_limit"] = limit
     write(job / "job.json", spec)
     print(job)
     print(json.dumps(spec, ensure_ascii=False, indent=2))
@@ -165,24 +167,25 @@ def invoke(exe, script, args, directory, log):
                          log.read_bytes()[-1400:].decode("utf-8", errors="replace"))
 
 
-def prior_checks(work, name, supplied):
-    """Recover only inputs whose own hashes still match a completed attempt."""
-    receipt = work / "result.json"
-    if not receipt.exists():
-        return None
+def prior_checks(work, name, supplied, previous=None):
+    """Recover verified lists. An interrupted run may leave lists but no receipt."""
+    expected = None
     try:
-        prior = read(receipt)
+        prior = read(work / "result.json")
+        if isinstance(prior["hashes"], dict):
+            expected = prior["hashes"].get(name)
         source = file_in(work, prior["run"]) / name
-        if name not in prior["hashes"] and not source.exists():
-            return None
-        if source.is_file() and digest(source) == prior["hashes"].get(name):
+        if expected and source.is_file() and digest(source) == expected:
             return source
     except (OSError, TypeError, KeyError, ValueError):
-        if not any(work.glob("v*/" + name)):
-            return None
-    if not supplied:
-        raise ValueError(f"복구 중 {name} 원본을 확인할 수 없습니다. 검사 목록을 다시 지정하세요.")
-    return None
+        pass
+    if supplied:
+        return None
+    # Unchanged inherited checks will be copied again from the verified parent.
+    inherited = digest(previous / name) if previous and (previous / name).is_file() else None
+    if not expected and all(inherited and digest(p) == inherited for p in work.glob("v*/" + name)):
+        return None
+    raise ValueError(f"복구 중 {name} 원본을 확인할 수 없습니다. 검사 목록을 다시 지정하세요.")
 
 
 def run(args):
@@ -209,16 +212,18 @@ def run(args):
             raise ValueError("성공한 단계는 그대로 두고 새 단계나 작업으로 진행하세요.")
     if stage == "retry" and not (job / "refined" / "result.json").exists():
         raise ValueError("첫 번째 보강을 먼저 실행하세요.")
+    previous_root = None
     if not is_base:
         base, base_label, base_audit = result(job, "base")
+        previous_root = result(job, "refined")[0] if stage == "retry" else base
     script = "base.py" if is_base else "refine.py"
     required = [work / script, work / "handoff.md"]
     if any(not p.is_file() or not p.stat().st_size for p in required):
         raise ValueError(f"{work} 폴더에 {script}와 handoff.md가 필요합니다.")
     if is_base and (args.locks or args.lock) and (spec.get("reuse") or {}).get("mode") not in ("model", "parts"):
         raise ValueError("초안 단계 잠금은 원본 모델이나 부품을 복사할 때 사용하세요.")
-    former_locks = prior_checks(work, "locks.json", args.locks or args.lock)
-    former_contacts = prior_checks(work, "contacts.json", args.contacts)
+    former_locks = prior_checks(work, "locks.json", args.locks or args.lock, previous_root)
+    former_contacts = prior_checks(work, "contacts.json", args.contacts, previous_root)
     exe = blender_exe()
     i = 1
     while (work / f"v{i:02d}").exists():
@@ -250,10 +255,8 @@ def run(args):
         review_args.append("--alpha")
     # Inherit earlier locks without allowing a later candidate to silently drop any.
     locked = read(former_locks) if former_locks else []
-    if not is_base:
-        previous_root = result(job, "refined")[0] if stage == "retry" else base
-        if (previous_root / "locks.json").is_file():
-            locked.extend(read(previous_root / "locks.json"))
+    if previous_root and (previous_root / "locks.json").is_file():
+        locked.extend(read(previous_root / "locks.json"))
     if args.locks:
         names = read(args.locks)
         if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
@@ -265,9 +268,8 @@ def run(args):
         baseline = work / "reuse" / "model.blend" if is_base else base / "model.blend"
         review_args += ["--baseline", baseline, "--locks", target / "locks.json"]
     contact_file = args.contacts or former_contacts
-    if not is_base and not contact_file:
-        if (previous_root / "contacts.json").is_file():
-            contact_file = previous_root / "contacts.json"
+    if not contact_file and previous_root and (previous_root / "contacts.json").is_file():
+        contact_file = previous_root / "contacts.json"
     if contact_file:
         copy(contact_file, target / "contacts.json")
         review_args += ["--contacts", target / "contacts.json"]
@@ -288,11 +290,7 @@ def run(args):
                 raise ValueError("보강 코드가 --base 입력을 수정했습니다. --out 경로에만 저장하세요.")
     invoke(exe, SCRIPTS / "review.py", ["--blend", blend, "--out", review, *review_args],
            target, target / "review.log")
-    audit = read(review / "audit.json")
-    material_check.require(audit)
-    if (not audit["roundtrip"]["passed"] or audit["clipping_risk"]
-            or (audit.get("locks") and not audit["locks"]["passed"])):
-        raise ValueError(f"형상, GLB 또는 카메라 범위를 확인하세요  {review}")
+    audit = checked_audit(target)
     if not is_base:
         result(job, "base")
         if audit["frame"] != base_audit["frame"]:
@@ -405,14 +403,35 @@ def finish(args):
         print(f'경량화 재시도  optimize --job "{job}"{option} --tri-budget {request} --out <새 폴더>')
         if not budget.optimize(job, request, None, blender_exe, invoke, purpose):
             raise SystemExit(3)
+    derived = job / "optimized" / targets.folder_name(request, purpose) / "model.blend" if request is not None else None
+    if (spec.get("optimization") or {}).get("texture_limit"):
+        print(f'용도별 재질 선택 안내  materials --job "{job}"')
+    elif derived and derived.is_file():
+        print(f'경량본 재질 선택 안내  materials --blend "{derived}"')
+    else:
+        print(f'채택본 재질 선택 안내  materials --job "{job}"')
     if registration_error:
         raise ValueError(f"라이브러리 등록 실패  {registration_error}") from registration_error
 
 
 def optimize(args):
-    if args.tri_budget is None and not args.purpose:
+    if args.glb:
+        return texture.repack(args, blender_exe, invoke)
+    if args.manifest or args.pack:
+        if not args.out:
+            raise ValueError("재질이 포함된 결과는 --out에 새 폴더를 지정하세요.")
+        args.blend = None
+        if args.pack:
+            return material_plan.apply(args, blender_exe, invoke)
+        return texture.run(args, blender_exe, invoke)
+    if args.texture_limit or args.uv != "auto" or args.size != 800:
+        raise ValueError("텍스처 처리에는 --manifest, --pack 또는 내장 이미지가 있는 --glb가 필요합니다.")
+    spec = checked_spec(args.job)
+    purpose, _ = texture.settings(args, spec)
+    request = texture.geometry_request(args, spec, purpose)
+    if request is None:
         raise ValueError("경량화에는 --purpose 또는 --tri-budget이 필요합니다.")
-    if not budget.optimize(args.job, args.tri_budget or "auto", args.out, blender_exe, invoke, args.purpose):
+    if not budget.optimize(args.job, request, args.out, blender_exe, invoke, purpose):
         raise SystemExit(3)
 
 
@@ -420,13 +439,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor", help="Check Blender and bundled roles without writing files.")
+    material_plan.arguments(commands)
+    texture.arguments(commands)
     for name, func in (("start", start), ("run", run), ("inspect", None), ("finish", finish),
                        ("optimize", optimize)):
         p = commands.add_parser(name)
         p.set_defaults(action=func)
-        p.add_argument("--job", type=Path, required=True)
+        if name == "optimize":
+            src = p.add_mutually_exclusive_group(required=True)
+            src.add_argument("--job", type=Path, help="검증된 채택 작업")
+            src.add_argument("--glb", type=Path, help="형상 유지 · 삼각형 상한 검사와 내장 텍스처 최적화")
+            texture.map_args(p, False)
+        else:
+            p.add_argument("--job", type=Path, required=True)
         if name in ("start", "optimize"):
-            p.add_argument("--purpose", choices=targets.PRESETS, help="사용 목적별 제작 밀도와 감축 목표")
+            texture.purpose_args(p)
             p.add_argument("--tri-budget", type=budget.parse, metavar="N|auto",
                            help="숫자는 용도보다 우선. auto는 용도에 맞추고 미지정 시 보호 외 30%% 감축")
         if name == "optimize":
@@ -467,14 +494,20 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "doctor":
-            roles = [role(name) for name in ("analyze_medium", *ROUTES["simple"], "qa_medium",
-                                             "analyze_high", *ROUTES["precision"], "qa_high")]
+            roles = [role(name) for route in ROUTES.values() for name in route]
             print(json.dumps(dict(blender=blender_exe(), python=sys.version.split()[0],
                                   skill=str(SKILL), runs=str(data_home() / "runs"),
                                   library=str(library.ROOT), roles=roles),
                              ensure_ascii=False, indent=2))
             return
-        args.job = args.job.resolve()
+        if args.command == "materials":
+            return material_plan.run(args, blender_exe, invoke)
+        if args.command == "texture":
+            if args.pack:
+                return material_plan.apply(args, blender_exe, invoke)
+            return texture.run(args, blender_exe, invoke)
+        if args.job:
+            args.job = args.job.resolve()
         if args.action:
             args.action(args)
         else:

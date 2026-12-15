@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 import bpy
+from mathutils import Matrix
 from mathutils.bvhtree import BVHTree
 
 sys.dont_write_bytecode = True
@@ -21,7 +22,12 @@ class Surface:
     def __init__(self, obj, graph):
         ev = obj.evaluated_get(graph)
         mesh = ev.data
-        self.points = [ev.matrix_world @ v.co for v in mesh.vertices]
+        # The review frame, GLB bounds and pixel-size threshold are all in metres.
+        world = ev.matrix_world
+        scale = review.meters_per_unit(bpy.context.scene)
+        if scale != 1.0:
+            world = Matrix.Scale(scale, 4) @ world
+        self.points = [world @ v.co for v in mesh.vertices]
         self.faces = [t.vertices[:] for t in mesh.loop_triangles]
         self.box = review.bounds(self.points) if self.points else None
         self.count = len(self.faces)

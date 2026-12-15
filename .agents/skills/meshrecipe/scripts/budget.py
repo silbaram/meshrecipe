@@ -10,7 +10,7 @@ import quality_gate
 import glb_stats
 import material_check
 import targets
-from records import SCRIPTS, VIEWS, checked_spec, copy, digest, read, write
+from records import SCRIPTS, VIEWS, checked_spec, copy, digest, read, verify, write
 import silhouette
 
 
@@ -44,6 +44,69 @@ def selected(job):
     stage, valid, fingerprint = quality_gate.selection(job)
     root, _, audit = valid[stage]
     return spec, root, audit, fingerprint
+
+
+def _cache_folder(job, request, purpose, evidence, original):
+    """Leave interrupted Blender runs intact. Never skip a completed or altered receipt."""
+    key = targets.folder_name(request, purpose)
+    attempt = 0
+    while True:
+        folder = job / "optimized" / (f"{key}-retry-{attempt}" if attempt else key)
+        receipt = folder / "result.json"
+        if folder.resolve() != folder or receipt.resolve() != receipt:
+            raise ValueError("경량본 폴더 또는 검증 기록이 다른 위치를 가리킵니다.")
+        if not folder.exists() or receipt.exists():
+            return folder
+        plan_file = folder / "trial/plan.json"
+        if (plan_file.resolve() != plan_file or not plan_file.is_file()
+                or any((folder / filename).exists() for filename in ("model.blend", "model.glb"))):
+            raise ValueError(f"경량화 기록이 없는 폴더입니다. 기존 파일을 확인하세요  {folder}")
+        old = read(plan_file)
+        if (old.get("request"), old.get("purpose"), old.get("evidence"), old.get("source_sha256")) != (
+                request, purpose, evidence, original):
+            raise ValueError(f"중단된 경량화 작업의 원본 또는 예산이 다릅니다  {folder}")
+        attempt += 1
+
+
+def for_texture(job, request, purpose, blender_exe, invoke):
+    """Only reuse a verified derivative of this exact selection. Never weaken a failed cap."""
+    _, picked, audit, evidence = selected(job)
+    expected = plan(audit, request, purpose)
+    original = digest(picked / "model.blend")
+    folder = _cache_folder(job, request, purpose, evidence, original)
+    if not folder.exists() and not optimize(job, request, folder, blender_exe, invoke, purpose):
+        raise SystemExit(3)
+    result = read(folder / "result.json")
+    if (result.get("evidence") != evidence or result.get("source_sha256") != original
+            or any(result.get(k) != expected[k] for k in ("request", "purpose", "budget", "before_triangles"))
+            or result.get("protected") != expected["protected"]):
+        raise ValueError("경량화 기록과 현재 채택본 또는 예산이 다릅니다.")
+    before = expected["before_triangles"]
+    summary = dict(request=request, purpose=purpose, budget=expected["budget"], before=before,
+                   folder=folder.relative_to(job).as_posix(),
+                   after=result["after_triangles"], status=result["status"], original_sha256=original)
+    if (result["status"] == "already_within" and result["published"] is False
+            and summary["after"] == before <= expected["budget"]):
+        verify(folder, {"trial/plan.json": result["hashes"]["trial/plan.json"]})
+        return job / "final/model.blend", original, summary
+    if result["published"] is not True or result["status"] not in {"met", "within_range"}:
+        raise ValueError(f"발행한 경량본이 없습니다. {folder / 'report.md'} 확인 후 새 경로로 재시도하세요.")
+    required = {"model.blend", "model.glb", "review/model.glb", "trial/model.blend",
+                "review/audit.json", "trial/plan.json", "trial/changes.json"}
+    hashes = result["hashes"]
+    if (not required.issubset(hashes) or hashes["trial/model.blend"] != hashes["model.blend"]
+            or hashes["review/model.glb"] != hashes["model.glb"]):
+        raise ValueError("경량본과 검증한 모델의 해시가 다르거나 누락됐습니다.")
+    verify(folder, result["hashes"])
+    reduced = read(folder / "review/audit.json")
+    validate(audit, reduced, expected, read(folder / "trial/changes.json"))
+    after = reduced["source"]["triangles"]
+    status, _ = verdict(expected, after, glb_stats.measure(picked / "review/model.glb"),
+                        glb_stats.measure(folder / "model.glb"))
+    if (not reduced["roundtrip"]["passed"] or not 0 < after < before or after != summary["after"]
+            or status != result["status"] or (folder / "model.blend").resolve() != folder / "model.blend"):
+        raise ValueError("경량본 검증 또는 예산 불일치")
+    return folder / "model.blend", result["hashes"]["model.blend"], summary
 
 
 def validate(original, new, config, changes):
@@ -121,6 +184,7 @@ def stage_info(audit, spec, glb):
     editable = [(m["triangles"], m["name"]) for m in audit["source"]["meshes"]
                 if m["name"] not in blocked]
     return dict(purpose=config["purpose"], priority=config["priority"], glb=glb_stats.measure(glb),
+                texture_limit=spec.get("optimization", {}).get("texture_limit"),
                 triangles=config["before_triangles"], protected=config["protected_triangles"],
                 target=config["budget"], largest_editable=sorted(editable, reverse=True)[:5])
 
@@ -145,6 +209,8 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
     """Never modify final, its source stages, or the library. Publish the receipt last."""
     spec, picked, original, evidence = selected(job)
     info = plan(original, request, purpose)
+    if purpose and purpose == spec.get("purpose"):
+        info["texture_limit"] = targets.texture_limit(purpose, spec.get("optimization", {}).get("texture_limit"))
     folder = (out or job / "optimized" / targets.folder_name(request, purpose)).resolve()
     if (info["protected_triangles"] < info["budget"] < info["before_triangles"]
             and ("{" in str(folder) or "}" in str(folder))):
@@ -179,6 +245,9 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
             report += [f"보호 부품 외 {info['target_percent']}% 감축 목표 · 허용 범위 {lo}~{hi}%"]
         elif info["priority"] == "absolute":
             report += [f"사용자 지정 상한 {budget:,}개를 우선 적용했습니다."]
+        elif info["priority"] == "prop":
+            report += ["원래 형상을 유지합니다. 2만 개 이상은 제작 참고치입니다." if purpose == "hero"
+                       else f"소품 한 개당 총 삼각형 상한 {budget:,}개"]
         else:
             report += ["기본 자동 모드 · 보호 부품 외 30% 감축 목표"]
         report += ["", f"목표 {budget:,}개 · 보호 {info['protected_triangles']:,}개 · 보호 외 {editable:,}개",
@@ -210,7 +279,7 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
         print(f"{status}  {before:,} → {after:,} / {budget:,}  {message}\n{folder}")
         return status in {"already_within", "met", "within_range"}
 
-    if request == "auto" and budget >= before:
+    if request == "auto" and info["priority"] != "prop" and budget >= before:
         return complete("unchanged", "보존 대상 외에 줄일 수 있는 삼각형이 없습니다.")
     if before <= budget:
         return complete("already_within", "기존 채택본이 예산 안에 있어 그대로 사용합니다.")

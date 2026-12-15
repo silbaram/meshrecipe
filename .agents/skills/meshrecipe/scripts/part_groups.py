@@ -6,18 +6,8 @@ import unicodedata
 
 import suggestions
 
-# Names are deliberately narrower than associative search terms. For example, a
-# bolt, a drawer and a door can occur in several different component categories.
-NAMES = {
-    "handle": ("handle", "handles", "handgrip", "knob", "knobs", "손잡이", "핸들", "노브"),
-    "latch": ("latch", "latches", "clasp", "catch", "걸쇠", "잠금쇠", "래치", "빗장"),
-    "hinge": ("hinge", "hinges", "경첩", "힌지", "정첩"),
-    "wheel": ("wheel", "wheels", "tyre", "tire", "바퀴", "차륜", "타이어", "휠"),
-    "visor": ("visor", "바이저", "눈창"),
-}
-ALIASES = {alias: name for name, values in NAMES.items() for alias in values}
-NOUN = re.compile("|".join(rf"\b{word}\b" if word.isascii() else
-                           r"(?<!스크)래치" if word == "래치" else word for word in ALIASES))
+ALIASES = suggestions.PART_BY_ALIAS
+NOUN = re.compile("|".join(suggestions.PART_PATTERNS.values()))
 DIMENSION = re.compile(r"(?<![\w.])([0-9]{1,9}(?:\.[0-9]{1,6})?)\s*mm(?![a-z0-9])")
 MEASURES = {"length_mm", "width_mm", "height_mm", "diameter_mm", "depth_mm"}
 COLOR = re.compile("(?:" + "|".join(suggestions.COLORS.values()) + ")색?")

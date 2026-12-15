@@ -16,7 +16,7 @@ import material_blender
 import material_check
 from material_blender import plain_material
 from geometry_check import (CONTACT_NOTE, GEOMETRY_NOTE, check_modifiers, compare_locks,
-                            contact_checks, lock_snapshot, read_contacts, read_locks,
+                            contact_checks, lock_snapshot, meters_per_unit, read_contacts, read_locks,
                             same_geometry, triangle_buffers)
 
 
@@ -32,7 +32,10 @@ def write_json(path, data):
 
 
 def visible_meshes(layer):
-    if not layer.is_visible or layer.collection.hide_render:
+    # A root with no child collections can report is_visible=False after reopening
+    # even though the objects linked directly to the scene are visible.
+    root = bpy.context.view_layer.layer_collection
+    if layer.collection.hide_render or (layer != root and not layer.is_visible):
         return
     for obj in layer.collection.objects:
         if obj.hide_render or not obj.visible_get():
@@ -51,7 +54,7 @@ def material_snapshot(*, imported=False):
     return material_blender.capture(visible_meshes(bpy.context.view_layer.layer_collection), imported=imported)
 
 
-def snapshot():
+def snapshot(*, keep_shaders=False):
     """Bake the current view-layer evaluation in world coordinates in a clean scene."""
     if bpy.context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -65,8 +68,7 @@ def snapshot():
            for i in graph.object_instances):
         raise ValueError("Realize generated mesh instances before review")
     # The disposable scene exports in metres. Preserve physical size for millimetre source files.
-    units = bpy.context.scene.unit_settings
-    scale = units.scale_length if units.system != "NONE" else 1.0
+    scale = meters_per_unit(bpy.context.scene)
     scene = bpy.data.scenes.new("Shape review")
     materials = {}
     for obj in objects:
@@ -83,7 +85,7 @@ def snapshot():
         for index, slot in enumerate(evaluated.material_slots):
             src = slot.material
             if src not in materials:
-                materials[src] = plain_material(src)
+                materials[src] = src if keep_shaders else plain_material(src)
             mesh.materials[index] = materials[src]
         copy = bpy.data.objects.new(obj.name, mesh)
         copy.rename(obj.name, mode="ALWAYS")
@@ -291,6 +293,7 @@ def main():
             check_modifiers(visible_meshes(bpy.context.view_layer.layer_collection))
             raise RuntimeError(f"Protected mesh mismatch: {problems}. See {out / 'audit.json'}")
     expected = material_snapshot()
+    scale = meters_per_unit(bpy.context.scene)
     scene = snapshot()
     source_faces = material_blender.face_groups(scene)
     source_geometry = {}
@@ -315,7 +318,7 @@ def main():
     imported = audit(scene, imported_geometry)
     result = compare(source, imported, source_geometry, imported_geometry)
     del source_geometry, imported_geometry
-    contacts = contact_checks(scene, pairs)
+    contacts = contact_checks(scene, pairs, unit_scale=scale)
     warnings = [f"Source {k}: {source[k]}" for k in ("non_manifold_edges", "degenerate_triangles")
                 if source[k]]
     if risks:
@@ -333,7 +336,8 @@ def main():
     render(scene, frame, out, imported=True, alpha=args.alpha)
     write_json(out / "audit.json", dict(blend=str(blend), blender=bpy.app.version_string,
                frame=frame, clipping_risk=risks, source=source, roundtrip=result, materials=materials, warnings=warnings,
-               alpha=args.alpha, locks=locks, contacts=contacts, contact_note=CONTACT_NOTE))
+               alpha=args.alpha, locks=locks, contacts=contacts, contact_note=CONTACT_NOTE,
+               meters_per_unit=scale))
     print(f"Review: {out} | Round trip passed: {result['passed']} | Warnings: {warnings}")
     if not result["passed"]:
         raise RuntimeError("GLB round trip failed. See audit.json")

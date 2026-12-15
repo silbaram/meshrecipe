@@ -80,7 +80,10 @@ def test_budget(root, purpose=None):
 
     saved = {p: digest(p) for folder in (original, final, out) for p in folder.rglob("*") if p.is_file()}
     cli("optimize", "--tri-budget", "1", codes=(3,))
-    failed = read(job / "optimized/1/result.json")
+    # Overriding the numeric cap preserves the job's purpose and its output namespace.
+    failed = read(job / "optimized" / (f"{purpose}-1" if purpose else "1") / "result.json")
+    assert failed["purpose"] == purpose and failed["priority"] == "absolute"
+    assert not failed["published"]
     assert failed["budget"] == 1 and failed["status"] in {"over_budget", "unchanged", "rejected"}, failed
     assert failed["before_triangles"] == receipt["before_triangles"] and failed["after_triangles"] > 1
     for path, expected in saved.items():

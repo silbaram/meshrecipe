@@ -11,6 +11,11 @@ import material_check
 SCRIPTS = Path(__file__).resolve().parent
 SKILL = SCRIPTS.parent
 STAGES = ("base", "refined", "retry")
+# Analyst, base, refinement and independent reviewer, in execution order.
+ROUTES = {
+    "simple": ("analyze_medium", "prop_light", "prop_medium", "qa_medium"),
+    "precision": ("analyze_high", "precision_high", "precision_xhigh", "qa_high"),
+}
 REFERENCE_VIEWS = ("front", "left", "right", "back")
 VIEWS = (*REFERENCE_VIEWS, "angle", "roundtrip")
 
@@ -102,6 +107,28 @@ def checked_spec(job):
     return spec
 
 
+def checked_audit(root, *, legacy=False):
+    """Require the same checks before publishing a run and when reopening it."""
+    audit = read(root / "review" / "audit.json")
+    if not isinstance(audit, dict) or not isinstance(audit.get("roundtrip"), dict):
+        raise ValueError(f"완료되지 않은 GLB 검증  {root}")
+    if not audit["roundtrip"]["passed"] or audit["clipping_risk"]:
+        raise ValueError(f"형상, GLB 또는 카메라 범위를 확인하세요  {root}")
+    locks = audit.get("locks")
+    if locks or (root / "locks.json").is_file():
+        names = read(root / "locks.json")
+        if (not isinstance(locks, dict) or not locks.get("passed") or locks.get("names") != names
+                or locks.get("checked") != len(names)):
+            raise ValueError(f"잠금 검사 실패 또는 대상 불일치  {root}")
+    contacts = audit.get("contacts", [])
+    if contacts or (root / "contacts.json").is_file():
+        pairs = read(root / "contacts.json")
+        if [{k: row[k] for k in ("a", "b", "tolerance")} for row in contacts] != pairs:
+            raise ValueError(f"접합 검사 대상 불일치  {root}")
+    material_check.require(audit, legacy=legacy)
+    return audit
+
+
 def result(job, stage):
     if stage not in STAGES:
         raise ValueError(f"잘못된 단계  {stage}")
@@ -135,11 +162,5 @@ def result(job, stage):
     if not required.issubset(receipt["hashes"]):
         raise ValueError(f"필수 결과 해시 누락  {stage}")
     verify(root, receipt["hashes"])
-    audit = read(root / "review" / "audit.json")
-    if not isinstance(audit, dict) or not isinstance(audit.get("roundtrip"), dict):
-        raise ValueError(f"완료되지 않은 GLB 검증  {stage}")
-    if (not audit["roundtrip"]["passed"] or audit["clipping_risk"]
-            or (audit.get("locks") and not audit["locks"]["passed"])):
-        raise ValueError(f"형상 검증 실패  {stage}")
-    material_check.require(audit, legacy="material_review" not in receipt)
+    audit = checked_audit(root, legacy="material_review" not in receipt)
     return root, receipt["label"], audit

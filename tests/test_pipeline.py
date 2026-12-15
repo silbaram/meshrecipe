@@ -127,6 +127,58 @@ class PipelineTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     job.prior_checks(self.refined.parent, name, None)
 
+    def test_interrupted_stage_must_not_drop_unverified_checks(self):
+        work = self.refined.parent
+        receipt = work / "result.json"
+        receipt.rename(work / "backup.json")
+        self.assertIsNone(job.prior_checks(work, "locks.json", None))
+        for name in ("locks.json", "contacts.json"):
+            write(self.refined / name, ["Panel"])
+        for record in (None, "{", '{"run":"v02","hashes":{}}', '{"run":"v01","hashes":[]}'):
+            if record is not None:
+                self.put(receipt, record)
+            for name in ("locks.json", "contacts.json"):
+                with self.subTest(record=record, name=name):
+                    with self.assertRaisesRegex(ValueError, name):
+                        job.prior_checks(work, name, None)
+                    self.assertIsNone(job.prior_checks(work, name, self.refined / name))
+
+    def test_failed_attempt_can_repeat_unchanged_inherited_checks(self):
+        work = self.refined.parent
+        (work / "result.json").rename(work / "backup.json")
+        for name in ("locks.json", "contacts.json"):
+            write(self.base / name, ["Panel"])
+            write(self.refined / name, ["Panel"])
+            self.assertIsNone(job.prior_checks(work, name, None, self.base))
+            write(self.refined / name, ["Panel", "Lid"], replace=True)
+            with self.assertRaisesRegex(ValueError, name):
+                job.prior_checks(work, name, None, self.base)
+
+    def test_audit_must_cover_requested_locks_and_contacts(self):
+        path = self.refined / "review/audit.json"
+        receipt = self.refined.parent / "result.json"
+        rec = read(receipt)
+        audit = read(path)
+        pair = dict(a="Panel", b="Lid", tolerance=0.1)
+        for name, data in (("locks.json", ["Panel"]), ("contacts.json", [pair])):
+            write(self.refined / name, data)
+            rec["hashes"][name] = digest(self.refined / name)
+        def publish():
+            write(path, audit, replace=True)
+            rec["hashes"]["review/audit.json"] = digest(path)
+            write(receipt, rec, replace=True)
+        publish()
+        with self.assertRaisesRegex(ValueError, "잠금"):
+            result(self.path, "refined")
+        audit["locks"] = dict(passed=True, names=["Panel"], checked=1)
+        audit["contacts"] = [dict(pair, b="Other", status="near")]
+        publish()
+        with self.assertRaisesRegex(ValueError, "접합"):
+            result(self.path, "refined")
+        audit["contacts"] = [dict(pair, status="near")]
+        publish()
+        result(self.path, "refined")
+
     def test_extra_mask_cannot_change_views_after_start(self):
         self.spec.update(masks=True, inputs={"masks/front.png": self.put(self.path / "masks/front.png")})
         write(self.path / "job.json", self.spec, replace=True)

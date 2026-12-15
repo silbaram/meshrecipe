@@ -73,6 +73,10 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 ## 경량화와 GLB 재질
 
+> $meshrecipe 이 상자를 일반 게임 소품으로 최적화하고, 첨부한 PBR 맵도 용도에 맞게 줄여 줘.
+
+일반 소품은 삼각형 1만 개와 기본색 1K, 가까이서 조작하는 소품은 1만 개와 2K, 작게 보이는 반복 소품은 5천 개와 1K를 상한으로 씁니다. 극근접 주역은 원래 형상을 유지하고 기본색을 최대 4K로 제한합니다. 재질별 표면적과 맵 종류에 맞춰 작은 이미지는 그대로 둡니다. [이미 텍스처가 들어 있는 GLB](.agents/skills/meshrecipe/references/texture.md)는 기하 데이터를 유지하고 내장 이미지만 최적화합니다.
+
 > $meshrecipe 이 지게차를 모바일 게임용으로 만들어 줘. 별도 GLB는 삼각형 10만 개 이하로 맞춰 줘.
 
 용도가 정해지면 제작 단계에서 분할 밀도를 조절합니다. 채택 후 잠금·접합 부품을 보호한 채 경량화를 시도합니다. 전체 삼각형 상한이 있으면 용도별 목표보다 우선합니다. 원본은 `final/`에 유지하고, 검사를 통과한 경량본만 `optimized/` 아래에 저장합니다. [용도별 목표와 결과 해석](.agents/skills/meshrecipe/references/budget.md)
@@ -81,12 +85,28 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 기존 `.blend`에서 보이는 메시를 정적 GLB로 새 폴더에 내보냅니다. 리그·스킨·애니메이션·모프·이미지 텍스처·정점 색상을 보존해야 하는 변환은 지원하지 않습니다. 원본과 GLB 내부 값, Blender 재입력 결과의 단색 재질·투명도·면 배정을 대조합니다. 이전 검수 기록에 재질 정보가 없으면 미검증으로 표시합니다. [지원 범위와 재출력](.agents/skills/meshrecipe/references/materials.md)
 
+## 모델 제작 후 재질 선택
+
+> $meshrecipe 이 상자의 본체와 걸쇠에 쓸 텍스처를 Nano Banana 웹에서 만들게. 재질별 프롬프트를 준비해 줘.
+
+모델을 저장한 뒤 재질 방식이 미정이면 대화에서 한 번 묻습니다. Blender 자체 재질, 무료 외부 PBR, ChatGPT 웹, Google Nano Banana 웹, 기타 이미지 생성 AI, 보유한 텍스처, 생략 중 고를 수 있습니다. 형상만 요청하면 질문을 건너뜁니다.
+
+웹 방식을 고르면 실제 재질별로 색상과 대상 부품, 복사할 문구와 파일명을 담은 오프라인 HTML을 만듭니다. 사용자가 돌려준 기본색 이미지는 별도 모델에 적용하고 GLB를 다시 읽어 검사합니다. 외부 서비스에 파일을 보내거나 API를 호출하지 않습니다. [프롬프트 작성과 이미지 적용](.agents/skills/meshrecipe/references/material-plan.md)
+
+## UV 전개와 PBR 맵
+
+> $meshrecipe 이 상자 원본에 UV를 펼치고, 첨부한 금속 재질 맵을 보호대에만 적용해 줘. GLB를 다시 불러와 같은 조명으로 비교해 줘.
+
+`job.py texture`로 단색 모델에서 새 정적 사본을 만듭니다. 부품별 UV를 준비하고 로컬 PNG·JPEG를 이름이 일치하는 재질에 연결합니다. 원본과 기존 단색 검증은 유지합니다. [맵 지정과 검사 범위](.agents/skills/meshrecipe/references/texture.md)
+
 ## 개발 검증
 
 저장소 루트에서 `python -B -m unittest discover -s tests`를 실행합니다. Blender 검증은 아직 존재하지 않는 임시 출력 폴더를 지정합니다.
 
 ```sh
 python -B tests/blender_budget.py
+python -B tests/blender_texture.py
+python -B tests/blender_profiles.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_materials.py -- runs-test-materials
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_reuse.py -- runs-test-reuse
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_geometry.py -- runs-test-geometry

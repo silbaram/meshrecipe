@@ -2,7 +2,7 @@
 
 ## 먼저 검색
 
-로컬 모델, 검증 부품, 사용자가 연결한 GitHub 저장소를 함께 찾을 때는 [부품 재사용](parts.md)의 `catalog.py search`를 쓴다. 부품별 추천은 `catalog.py suggest`로 시작한다. 부품 종류를 알면 `--category`로 지정하고, 설계별 대표를 비교한 뒤 다른 규격이 필요할 때만 `--variants`를 쓴다. `job.py start`의 `catalog_matches`는 처음 검토할 후보 최대 3개다. 필요할 때만 `catalog_more`의 추가 목록을 확인한다. 원격 제작 코드를 자동 실행하지 않는다. 아래 `library.py` 명령은 로컬 채택 모델 전용이다.
+아래 `library.py`는 로컬 채택 모델 전용이다. 검증 부품과 연결한 GitHub 저장소도 찾으려면 [부품 검색과 재사용](parts.md)의 `catalog.py search` 또는 `suggest`를 쓴다. 원격 제작 코드를 자동 실행하지 않는다.
 
 ```powershell
 $env:PYTHONUTF8 = '1'

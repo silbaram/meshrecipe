@@ -36,6 +36,13 @@ class FeatureTest(TestCase):
             self.assertNotIn(invalid, suggestions.features(q)[0], q)
         self.assertEqual(suggestions.features("래치를 걸쇠 latch"), ({"latch"}, set()))
 
+    def test_aliases_score_only_once_in_queries_and_metadata(self):
+        for category, names in suggestions.PART_ALIASES.items():
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(suggestions.features(f"{name} 추천"), ({category}, set()))
+                    self.assertEqual(suggestions.index_terms(name, {}), category)
+
     def test_finish_is_not_a_component(self):
         for q, wrong in [("은색 걸쇠", "은색 볼트"), ("검은 바이저", "검은 타이어"),
                          ("산업용 힌지", "산업용 바퀴"), ("파란 실린더", "파란 손잡이")]:

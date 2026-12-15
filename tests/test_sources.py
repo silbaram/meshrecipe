@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "meshrecipe" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import catalog
 import sources
 
 
@@ -93,6 +94,23 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.fetch()
         self.assertFalse(self.marker.exists())
+
+    def test_failed_refresh_respects_interval_and_keeps_snapshot(self):
+        original = self.sync()
+        with patch("catalog.time.time", return_value=0):
+            catalog.configure(self.home, original, 24)
+        day = 24 * 3600
+        with patch("sources.sync", side_effect=OSError("offline")) as sync:
+            self.assertEqual(catalog.auto_refresh(self.home, now=day - 1), [])
+            sync.assert_not_called()
+            self.assertIn("offline", catalog.auto_refresh(self.home, now=day)[0])
+            self.assertEqual(catalog.auto_refresh(self.home, now=day + 1), [])
+            self.assertEqual(catalog.auto_refresh(self.home, now=2 * day - 1), [])
+            sync.assert_called_once()
+        self.assertEqual(sources.get_source(self.home, self.alias), original)
+        updated = write(self.input, dict(self.catalog, items=[]))
+        self.assertEqual(catalog.auto_refresh(self.home, now=2 * day), [])
+        self.assertEqual(sources.get_source(self.home, self.alias)["revision"], updated)
 
     def test_revision_change_and_cache_tampering(self):
         self.sync()

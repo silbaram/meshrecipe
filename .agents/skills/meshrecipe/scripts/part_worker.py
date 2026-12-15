@@ -371,12 +371,7 @@ def verify(out, audit, groups, contacts):
     if not result["passed"]:
         raise ValueError(f"GLB geometry or material mismatch: {result}")
     if contacts:
-        pairs = [dict(pair, tolerance=pair["tolerance"] / 1000) for pair in contacts]
-        checked = geometry.contact_checks(scene, pairs)
-        for pair in checked:
-            pair["tolerance"] *= 1000
-            if pair["gap_estimate"] is not None:
-                pair["gap_estimate"] *= 1000
+        checked = geometry.contact_checks(scene, contacts, unit_scale=.001)
         audit.update(contacts=checked, contact_note=geometry.CONTACT_NOTE + " Values reported in mm.")
         require_contacts(checked)
     render(scene, out, imported["bounds"])

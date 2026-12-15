@@ -77,7 +77,7 @@ def plain_material(src):
     return mat
 
 
-def capture(objects, *, imported=False):
+def capture(objects, *, imported=False, describe_fn=describe):
     """Record what is actually assigned to evaluated faces before any conversion."""
     values, bindings = {}, {}
     graph = bpy.context.evaluated_depsgraph_get()
@@ -89,7 +89,7 @@ def capture(objects, *, imported=False):
         for index, count in used.items():
             mat = slots[index].material if index < len(slots) else None
             if mat and mat.name not in values:
-                values[mat.name] = describe(mat, imported=imported)
+                values[mat.name] = describe_fn(mat, imported=imported)
             counts[mat.name if mat else ""] += count
         bindings[obj.name] = dict(counts)
     return dict(values=values, bindings=bindings)

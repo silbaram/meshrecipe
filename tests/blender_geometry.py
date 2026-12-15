@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "meshrecipe"
 sys.path.insert(0, str(ROOT))
 import review
 import geometry_check as qa
+import lighten
 
 
 def test_geometry():
@@ -137,6 +138,31 @@ def test_contacts(work):
         assert min(alpha) == 0 and max(alpha) > 0.99
 
 
+def test_scene_units(work):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    a = cube("A", 0)
+    b = cube("B", 4)
+    units = bpy.context.scene.unit_settings
+    units.system, units.scale_length = "NONE", .001
+    assert qa.meters_per_unit(bpy.context.scene) == 1.0
+    units.system = "METRIC"
+    original = review.protected_state([a.name])
+    units.scale_length = .002
+    new = review.protected_state([a.name])
+    check = qa.compare_locks("mm", [a.name], original, new)
+    assert not check["passed"] and "meters_per_unit" in check["changed"][0]["fields"]
+    units.scale_length = .001
+    shape = lighten.Surface(b, bpy.context.evaluated_depsgraph_get())
+    assert abs(shape.box["min"][0] - .003) < 1e-8
+    save(work / "millimeters.blend")
+    review.write_json(work / "mm.json", [dict(a="A", b="B", tolerance=.1)])
+    audit = run_review(work, "millimeters.blend", "mm", "--contacts", work / "mm.json")
+    pair, = audit["contacts"]
+    assert pair["status"] == "gap" and pair["tolerance"] == .1, pair
+    assert abs(pair["gap_estimate"] - 2) < 1e-5 and len(audit["warnings"]) == 1
+    assert abs(audit["meters_per_unit"] - .001) < 1e-9
+
+
 def test_winding_failure(work):
     original = review.snapshot
     count = 0
@@ -173,5 +199,6 @@ if __name__ == "__main__":
     test_locks(output)
     test_modifiers(output)
     test_contacts(output)
+    test_scene_units(output)
     test_winding_failure(output)
     print("Geometry QA tests passed")

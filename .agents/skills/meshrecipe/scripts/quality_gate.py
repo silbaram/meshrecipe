@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 
 import material_check
-from records import STAGES, VIEWS, digest, read, result
+from records import ROUTES, STAGES, VIEWS, digest, read, result
 
 
 def collect(job):
@@ -55,7 +55,7 @@ def decide(args, valid, evidence_data):
         if a.get("decision") not in STAGES:
             raise ValueError("검수자가 지정한 단계가 올바르지 않습니다.")
         spec = read(args.job / "job.json")
-        required = "qa_high" if spec["route"] == "precision" else "qa_medium"
+        required = ROUTES[spec["route"]][-1]
         if a.get("reviewer") not in (required, "local"):
             raise ValueError(f"이 작업의 검수 담당은 {required}입니다. 직접 검수했다면 local로 표시하세요.")
         views = a.get("views")
