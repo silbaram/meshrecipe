@@ -225,7 +225,7 @@ def compare_locks(baseline, names, original, current):
 
 
 def contact_checks(scene, pairs):
-    """Use only the reimported, world-space snapshot; avoid comparing local coordinates."""
+    """Use a world-space mesh snapshot. Distances and tolerances must share its units."""
     cache = {}
 
     def tree(mesh):

@@ -1,5 +1,8 @@
 # User assets, rendered comparisons and local agent settings
 /library/
+/parts/
+/sources/
+/index/
 /runs/
 /runs-test-*/
 /.meshrecipe/

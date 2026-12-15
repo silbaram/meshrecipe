@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "schema": 1,
+      "id": "bathys-07-v001",
+      "kind": "model",
+      "path": "models/bathys-07-v001",
+      "title": "BATHYS-07 · 심해 정비 로봇",
+      "category": "robot",
+      "tags": [
+        "심해",
+        "정비",
+        "로봇",
+        "걸쇠",
+        "robot"
+      ],
+      "description": "정비함에 걸쇠 두 개를 조립하는 심해 정비 로봇",
+      "parts": [
+        "정비함",
+        "걸쇠"
+      ],
+      "preview": "angle.png",
+      "files": {
+        "angle.png": "bc2d357d58010c2ba43f33165cf4112c7b7f7731e4eb125fdc282986c0425ad3",
+        "base.py": "8f2f1748bf6d9b1c3a886ad0da7e2392372e5da676f85051cc279d1fc3a68e00",
+        "refine.py": "2650c1f7d2dbee659366b380c71789f5a0195844cd22eb83e0ca8062cc33b6a9",
+        "reuse/parts.json": "7fda65325d8b31f09fe3918becb6015d4dbd6f86f066a817df01c17cdebc234f",
+        "reuse/latches.py": "23254fe5da95e849e2ce2a7d64b983f309f52c58c9df22edbfa7a453e3c6cc9a"
+      }
+    },
+    {
+      "schema": 1,
+      "id": "port-12-v001",
+      "kind": "model",
+      "path": "models/port-12-v001",
+      "title": "PORT-12 · 소형 정비 공구함",
+      "category": "toolbox",
+      "tags": [
+        "공구함",
+        "정비",
+        "상자",
+        "toolbox"
+      ],
+      "description": "화물 상자 초안을 변형한 소형 공구함",
+      "parts": [
+        "손잡이",
+        "걸쇠"
+      ],
+      "preview": "angle.png",
+      "files": {
+        "angle.png": "8acd4eb95e699192a603a6505c3ea6ba9ce12d302cb1ed84f83dae37291a3016",
+        "base.py": "ca525db67cc327f6a14393074c6ad40cc2dffb9289b585752f170f473e539217",
+        "refine.py": "eb1f90d0015717b676b6036e2defb924ceb1b871cd5c421046716fb20d7fb1fd"
+      }
+    }
+  ],
+  "files": {
+    "rebuild.py": "b08d50e1bdfa94ac39b759bab4064372762f46460b2fff4f5d69cf74d30b432d"
+  }
+}

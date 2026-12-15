@@ -8,7 +8,7 @@ import sys
 
 import bmesh
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -64,6 +64,9 @@ def snapshot():
     if any(i.is_instance and i.object.type == "MESH" and i.parent and not i.parent.hide_render
            for i in graph.object_instances):
         raise ValueError("Realize generated mesh instances before review")
+    # The disposable scene exports in metres. Preserve physical size for millimetre source files.
+    units = bpy.context.scene.unit_settings
+    scale = units.scale_length if units.system != "NONE" else 1.0
     scene = bpy.data.scenes.new("Shape review")
     materials = {}
     for obj in objects:
@@ -72,6 +75,9 @@ def snapshot():
         if not mesh.polygons:
             raise ValueError(f"No evaluated faces: {obj.name}")
         mesh.transform(evaluated.matrix_world)
+        if scale != 1.0:
+            mesh.transform(Matrix.Scale(scale, 4))
+            mesh.update()
         if evaluated.matrix_world.to_3x3().determinant() < 0:
             mesh.flip_normals()
         for index, slot in enumerate(evaluated.material_slots):

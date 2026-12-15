@@ -129,6 +129,9 @@ def result(job, stage):
     for name in ("silhouette.json", "contacts.json", "locks.json", "reuse/model.blend", "reuse/parts.json"):
         if (root / name).exists():
             required.add(name)
+    if stage == "base" and ((root / "parts").exists() or (root / "recipe.lock.json").exists()):
+        import assembly
+        required.update(assembly.snapshot(root))
     if not required.issubset(receipt["hashes"]):
         raise ValueError(f"필수 결과 해시 누락  {stage}")
     verify(root, receipt["hashes"])

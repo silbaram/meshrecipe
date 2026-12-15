@@ -2,6 +2,8 @@
 
 ## 먼저 검색
 
+로컬 모델, 검증 부품, 사용자가 연결한 GitHub 저장소를 함께 찾을 때는 [부품 재사용](parts.md)의 `catalog.py search`를 쓴다. `job.py start`의 `catalog_matches`는 검토할 후보 목록이다. 원격 제작 코드를 자동 실행하지 않는다. 아래 `library.py` 명령은 로컬 채택 모델 전용이다.
+
 ```powershell
 $env:PYTHONUTF8 = '1'
 # $skillRoot는 현재 읽은 SKILL.md의 상위 폴더 절대 경로

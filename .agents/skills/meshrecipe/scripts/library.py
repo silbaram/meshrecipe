@@ -43,6 +43,10 @@ def read_entry(root, item_id, *, check=True):
     if not required.issubset(m["hashes"]):
         raise ValueError(f"필수 파일 해시가 빠졌습니다  {item_id}")
     if check:
+        if (folder / "parts").exists() or (folder / "recipe.lock.json").exists():
+            import assembly
+            if not assembly.snapshot(folder).keys() <= m["hashes"].keys():
+                raise ValueError("조립한 부품의 해시가 누락됐습니다.")
         verify(folder, m["hashes"])
         check_lineage(root, m)
     return m
@@ -151,6 +155,8 @@ def register(root, job, *, family=None, title=None, tags=None, description=None,
     for name in ("reuse/model.blend", "reuse/parts.json"):
         if (base / name).is_file():
             files[name] = base / name
+    import assembly
+    files.update({key: base / key for key in assembly.snapshot(base)})
     hashes = {k: digest(p) for k, p in files.items()}
     versions = [m for m in entries(root) if m["family"] == family]
     for m in versions:
@@ -193,6 +199,9 @@ def seed(root, job, m, mode, parts):
             copy(src / name, job / "source" / name)
     if mode == "code":
         copy(src / "base.py", work / "base.py")
+        import assembly
+        for key in assembly.snapshot(src):
+            copy(src / key, work / key)
         for name in ("reuse/model.blend", "reuse/parts.json"):
             if name in m["hashes"]:
                 copy(src / name, work / name)
@@ -202,6 +211,32 @@ def seed(root, job, m, mode, parts):
         copy(SCRIPTS / "reuse_base.py", work / "base.py")
     return dict(id=m["id"], mode=mode, parts=parts,
                 model_sha256=m["hashes"]["model.blend"], code_sha256=m["hashes"]["base.py"])
+
+
+def discover(root, item_id, job):
+    """Capture proposals separately. Never fail a valid model or execute a suggested function."""
+    import extract
+    import parts
+    src = item_dir(root, item_id)
+    report = dict(model=item_id, functions=[], packages=[], warnings=[])
+    try:
+        report["functions"] = extract.suggest(src / "base.py")
+    except (OSError, ValueError, SyntaxError, RecursionError) as err:
+        report["warnings"].append(str(err))
+    for package in sorted((src / "parts").glob("*-v*")):
+        try:
+            state = parts.propose(data_home(), package, dict(source="local:" + item_id))
+            report["packages"].append(dict(id=state["id"], status=state["status"]))
+        except (OSError, KeyError, TypeError, ValueError, SyntaxError, AttributeError) as err:
+            report["warnings"].append(str(err))
+    dest = job / "part-candidates.json"
+    try:
+        if not dest.exists():
+            write(dest, report)
+        print("재사용 후보", dest)
+    except OSError as err:
+        print(f"후보 목록 저장 실패  {err}", file=sys.stderr)
+    return report
 
 
 def main():
@@ -238,8 +273,11 @@ def main():
             for key in ("title", "description", "tags", "parent", "route", "stage", "warnings", "parts"):
                 print(key, m[key])
         elif args.action == "register":
-            print(register(args.root, args.job.resolve(), family=args.family, title=args.title,
-                           tags=args.tag, description=args.description, stage=args.stage))
+            job = args.job.resolve()
+            item_id = register(args.root, job, family=args.family, title=args.title,
+                               tags=args.tag, description=args.description, stage=args.stage)
+            print(item_id)
+            discover(args.root or job_library(read(job / "job.json")), item_id, job)
         elif args.action == "verify":
             print("검증 완료", [m["id"] for m in entries(root, check=True)])
         else:

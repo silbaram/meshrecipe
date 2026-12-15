@@ -1,0 +1,53 @@
+{
+  "instances": [
+    {
+      "name": "Standard",
+      "part": "industrial-wheel-v001",
+      "location": [
+        -520,
+        0,
+        0
+      ],
+      "rotation": [
+        70,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Wide",
+      "part": "industrial-wheel-v001",
+      "params": {
+        "width": 330,
+        "bolt_count": 10
+      },
+      "location": [
+        520,
+        0,
+        0
+      ],
+      "rotation": [
+        70,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "LatchPair",
+      "part": "industrial-latch-v001",
+      "params": {
+        "width": 280
+      },
+      "location": [
+        0,
+        -400,
+        -330
+      ],
+      "rotation": [
+        35,
+        0,
+        0
+      ]
+    }
+  ]
+}

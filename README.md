@@ -7,6 +7,14 @@
 | 간단 | 공구함, 상자, 반복 부품 | Light (low) → Medium | Medium |
 | 정밀 | 구조가 복잡한 로봇, 맞물리는 판 | High → xHigh | High |
 
+## 부품 라이브러리
+
+`$meshrecipe 산업용 바퀴 중 폭 330mm, 볼트 10개에 맞는 후보를 찾아 줘. 트레드와 개구부를 시안과 비교해서 재사용 범위를 정해 줘.`
+
+채택 모델, 검증한 부품, 연결한 저장소를 함께 검색합니다. Python에 포함된 SQLite에 색인을 만들며 별도 DB 서버는 필요 없습니다. 미리보기와 코드는 필요한 버전만 가져옵니다. 외부 코드는 검토와 Blender 검증을 거쳐야 조립에 사용할 수 있습니다. 외부 공유는 자동으로 진행하지 않습니다.
+
+[개발 계획과 검증 결과](docs/parts-plan.md) · [저장소 연결과 부품 관리](.agents/skills/meshrecipe/references/parts.md) · [바퀴와 걸쇠 조립 예제](.agents/skills/meshrecipe/assets/parts-example.json)
+
 ## 설치
 
 Node.js 22.20 이상, Python 3.11 이상, Blender가 필요합니다. Windows에서 Blender 5.2.2 LTS와 skills 1.10.1로 테스트했습니다. Blender를 백그라운드로 실행하며 MCP 연결은 선택 사항입니다.
@@ -85,6 +93,8 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python te
 ```
 
 ### 자동 선택 시험
+
+`python -B tests/blender_parts.py`로 부품 검사를 실행합니다. 로컬 모델 저장소의 코드를 검토한 뒤 `python -B tests/blender_catalog.py <모델 저장소 절대 경로> <새 검증 폴더> --reviewed`로 검색·조립·재현·단위 보존을 확인할 수 있습니다.
 
 `python -B tests/skill_discovery.py <새 폴더>`는 별도 프로젝트에 스킬만 복사하고 한국어 요청 10개를 각각 새 Codex CLI 읽기 전용 세션에서 시험합니다. `--project-guide`를 추가하면 시험 폴더에만 위 규칙을 적용합니다. 로그인과 모델 사용량이 필요한 선택적 시험이며 단위 테스트에는 포함되지 않습니다.
 

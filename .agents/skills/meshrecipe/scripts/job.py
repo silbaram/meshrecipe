@@ -10,6 +10,9 @@ import tomllib
 from tempfile import TemporaryDirectory, mkdtemp
 
 import budget
+import assembly
+import catalog
+import sqlite3
 import targets
 import library
 import quality_gate
@@ -68,6 +71,18 @@ def start(args):
     hits = [selected] if selected else []
     if not selected and not args.fresh:
         hits = library.search(root, " ".join([title, family, args.reason, *tags]))
+    catalog_hits = []
+    if not selected and not args.fresh and any((data_home() / folder).is_dir()
+                                                for folder in ("sources", "parts")):
+        try:
+            for warning in catalog.auto_refresh(data_home()):
+                print("저장소 자동 갱신 실패, 이전 목록 사용", warning, file=sys.stderr)
+            query = " ".join([title, family, args.reason, *tags])
+            candidates = catalog.search(data_home(), root, query, partial=True, exclude_local_models=True)
+            catalog_hits = [dict(key=m["key"], revision=m["revision"], matched=m["matched"])
+                            for m in candidates]
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as err:
+            print(f"통합 검색을 건너뜁니다  {err}", file=sys.stderr)
     job.mkdir(parents=True, exist_ok=False)
     refs = {}
     for name, src in zip(REFERENCE_VIEWS if args.views else ["sheet"], sources):
@@ -82,6 +97,8 @@ def start(args):
     inputs = {p.relative_to(job).as_posix(): digest(p)
               for directory in ("masks", "base/reuse", "source")
               for p in (job / directory).glob("*") if p.is_file()}
+    if selected and mode == "code":
+        inputs.update({"base/" + k: v for k, v in assembly.snapshot(job / "base").items()})
     spec = dict(route=args.route, reason=args.reason, agents=agents, analyst=analyst, reviewer=reviewer, references=refs,
                 reference="reference" if args.views else next(iter(refs)),
                 reference_kind="library_preview" if fallback else "provided",
@@ -89,6 +106,8 @@ def start(args):
                 inputs=inputs, masks=bool(masks), reuse=reuse, library=str(root),
                 fresh=args.fresh, save_library=not args.no_library,
                 matches=[m["id"] for m in hits])
+    if catalog_hits:
+        spec["catalog_matches"] = catalog_hits
     purpose = getattr(args, "purpose", None)
     if purpose or getattr(args, "tri_budget", None) is not None:
         spec["tri_budget"] = args.tri_budget if args.tri_budget is not None else "auto"
@@ -124,7 +143,10 @@ def invoke(exe, script, args, directory, log):
     cmd = [exe, "--background", "--factory-startup", "--disable-autoexec",
            "--python-exit-code", "1", "--python", str(script), "--", *map(str, args)]
     with log.open("xb") as stream:
-        code = subprocess.run(cmd, cwd=directory, stdout=stream, stderr=subprocess.STDOUT).returncode
+        env = dict(os.environ, MESHRECIPE_SCRIPTS=str(SCRIPTS))
+        for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+            env.pop(key, None)
+        code = subprocess.run(cmd, cwd=directory, stdout=stream, stderr=subprocess.STDOUT, env=env).returncode
     if code:
         raise ValueError(f"Blender 실행이 중단되었습니다  {log}\n" +
                          log.read_bytes()[-1400:].decode("utf-8", errors="replace"))
@@ -195,6 +217,15 @@ def run(args):
     for path in required:
         copy(path, target / path.name)
     if is_base:
+        packages = assembly.snapshot(work)
+        frozen = {k.removeprefix("base/"): v for k, v in spec.get("inputs", {}).items()
+                  if k == "base/recipe.lock.json" or k.startswith("base/parts/")}
+        if (frozen or "recipe.lock.json" in packages) and packages != frozen:
+            raise ValueError("처음 선택한 부품 목록이 바뀌었습니다.")
+        for key in packages:
+            copy(work / key, target / key)
+        if packages != assembly.snapshot(target):
+            raise ValueError("부품 복사 중 파일이 변경됐습니다.")
         for key in spec.get("inputs", {}):
             if key.startswith("base/reuse/"):
                 copy(job / key, target / key.removeprefix("base/"))
@@ -229,6 +260,8 @@ def run(args):
         review_args += ["--contacts", target / "contacts.json"]
     if is_base:
         invoke(exe, target / script, ["--out", blend], target, target / "build.log")
+        if packages != assembly.snapshot(target):
+            raise ValueError("제작 중 부품 입력이 변경됐습니다.")
         for key, expected in spec.get("inputs", {}).items():
             if key.startswith("base/reuse/") and digest(target / key.removeprefix("base/")) != expected:
                 raise ValueError(f"재사용한 입력이 실행 중 변경됐습니다  {key}")
@@ -288,6 +321,9 @@ def finish(args):
     reuse = spec.get("reuse")
     source = (" · ".join([reuse["id"], reuse["mode"], ", ".join(reuse["parts"])]).strip(" ·")
               if reuse else "라이브러리 원본 미사용")
+    if (versions["base"][0] / "recipe.lock.json").is_file():
+        packages = read(versions["base"][0] / "recipe.lock.json")["packages"]
+        source = "검증 부품  " + ", ".join(packages)
     entries = [f"# {spec.get('title', job.name)}", "", f"**{label} 채택**  ·  {args.why}", "",
                f"작업 경로  {spec['route']}  ·  {spec['reason']}", f"제작 출발점  {source}",
                f"검수  {reviewer}", "",
@@ -344,7 +380,9 @@ def finish(args):
     registration_error = None
     if spec.get("save_library", False) and not args.no_library:
         try:
-            print("라이브러리 등록", library.register(None, job))
+            item_id = library.register(None, job)
+            print("라이브러리 등록", item_id)
+            library.discover(library.job_library(spec), item_id, job)
         except (OSError, KeyError, ValueError) as err:
             registration_error = err
             print("채택본 저장 완료. 등록만 library.py register --job 으로 재시도하세요.", file=sys.stderr)
