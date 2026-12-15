@@ -14,8 +14,10 @@ import time
 
 import glb_stats
 import library
+import part_groups
 import parts
 import sources
+import suggestions
 from records import SCRIPTS, copy, data_home, digest, file_in, read, verify, write
 
 GROUPS = ("바퀴 타이어 wheel wheels tire tyre", "걸쇠 래치 latch latches clasp 잠금쇠",
@@ -53,6 +55,7 @@ def metadata(home, root):
             m = read(manifest)
             if m["id"] != p.parent.name or digest(manifest) != state["manifest"]:
                 raise ValueError("부품 메타데이터가 바뀌었습니다.")
+            sources.validate_design(m)
             yield dict(m, source="verified", revision=state["manifest"], status="verified",
                        preview_sha256=state["proof"]["angle.png"])
         except (OSError, KeyError, TypeError, ValueError) as err:
@@ -68,7 +71,7 @@ def metadata(home, root):
 
 
 def fingerprint(home, root):
-    sig = sha256(b"catalog-v2\0" + str(root.resolve()).encode())
+    sig = sha256(b"catalog-v4\0" + str(root.resolve()).encode())
     for directory, pattern in ((root / "items", "*-v*/manifest.json"),
                                (home / "parts", "*-v*/state.json"), (home / "parts", "*-v*/manifest.json"),
                                (home / "sources", "*.json")):
@@ -87,7 +90,7 @@ def index(home, root, force=False):
             with closing(sqlite3.connect(path)) as db:
                 row = db.execute("SELECT stamp,fts FROM v1").fetchone()
                 if row and row[0] == stamp:
-                    db.execute("SELECT data FROM items LIMIT 1").fetchone()
+                    db.execute("SELECT data,hints,category,design FROM items LIMIT 1").fetchone()
                     if row[1]:
                         db.execute("SELECT rowid FROM terms WHERE terms MATCH 'check' LIMIT 1").fetchone()
                     return path
@@ -96,11 +99,13 @@ def index(home, root, force=False):
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
         fresh = Path(temp) / path.name
         with closing(sqlite3.connect(fresh)) as db, db:
-            db.execute("CREATE TABLE items (key TEXT PRIMARY KEY, source TEXT, kind TEXT, body TEXT, data TEXT)")
+            db.execute("CREATE TABLE items (key TEXT PRIMARY KEY, source TEXT, kind TEXT, body TEXT, "
+                       "hints TEXT, data TEXT, category TEXT, design TEXT)")
+            db.execute("CREATE INDEX part_category ON items(category,kind)")
             db.execute("CREATE INDEX scoped ON items(source, kind)")
             db.execute("CREATE TABLE v1(stamp TEXT, fts INTEGER)")
             try:
-                db.execute("CREATE VIRTUAL TABLE terms USING fts5(body,tokenize='unicode61')")
+                db.execute("CREATE VIRTUAL TABLE terms USING fts5(body,hints,tokenize='unicode61')")
                 fts = True
             except sqlite3.OperationalError as exc:
                 if "no such module" not in str(exc):
@@ -111,10 +116,15 @@ def index(home, root, force=False):
                 split(m["key"])
                 text = " ".join([m["id"], m["title"], m["category"], *m["tags"], m["description"],
                                  *m["parts"], *m.get("components", []), *m.get("parameters", {})]).casefold()
-                db.execute("INSERT INTO items VALUES (?,?,?,?,?)",
-                           (m["key"], m["source"], m["kind"], text, json.dumps(m, ensure_ascii=False)))
+                hints = suggestions.index_terms(text, m)
+                category = part_groups.category(m["category"]) if m["kind"] == "part" else None
+                if category in part_groups.NAMES:
+                    hints += " " + category
+                db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?)",
+                           (m["key"], m["source"], m["kind"], text, hints, json.dumps(m, ensure_ascii=False),
+                            category, part_groups.design(m)))
             if fts:
-                db.execute("INSERT INTO terms(rowid,body) SELECT rowid,body FROM items")
+                db.execute("INSERT INTO terms(rowid,body,hints) SELECT rowid,body,hints FROM items")
             db.execute("INSERT INTO v1 VALUES(?,?)", (stamp, fts))
         if stamp != fingerprint(home, root):
             raise ValueError("색인 중 목록이 변경됐습니다. 다시 검색하세요.")
@@ -152,7 +162,7 @@ def compatible(m, params):
 
 
 def search(home, root, query="", *, source=None, kind=None, limit=8, params=None, key=None, partial=False,
-           exclude_local_models=False):
+           exclude_local_models=False, category=None):
     """Rank metadata. Never infer that an image matches or that downloaded code is safe."""
     if limit is not None and not 1 <= limit <= 500:
         raise ValueError("결과 수는 1~500 사이여야 합니다.")
@@ -164,6 +174,9 @@ def search(home, root, query="", *, source=None, kind=None, limit=8, params=None
     words = sorted({t for g in groups for t in g})
     path = index(home, root)
     clauses, bindings = [], []
+    if category is not None:
+        clauses.append("category=?")
+        bindings.append(part_groups.category(category))
     if exclude_local_models:
         clauses.append("source != 'local'")
     for col, val in (("key", key), ("source", source), ("kind", kind)):
@@ -178,7 +191,7 @@ def search(home, root, query="", *, source=None, kind=None, limit=8, params=None
             tests = ["instr(body,?) > 0" for _ in substrings]
             bindings += substrings
             if fts:
-                tests.append("rowid IN (SELECT rowid FROM terms WHERE terms MATCH ?)")
+                tests.append("rowid IN (SELECT rowid FROM terms WHERE body MATCH ?)")
                 bindings.append(" OR ".join(f'"{w}"*' for w in words))
             clauses.append("(" + " OR ".join(tests) + ")")
         sql = "SELECT body,data FROM items" + (" WHERE " + " AND ".join(clauses) if clauses else "")
@@ -198,7 +211,10 @@ def search(home, root, query="", *, source=None, kind=None, limit=8, params=None
             m.update(score=score, matched=matches)
             result.append(m)
     result.sort(key=lambda m: (-m["score"], m["source"] not in LOCAL, m["key"]))
-    result = result[:limit]
+    return with_previews(home, root, result[:limit])
+
+
+def with_previews(home, root, result):
     for m in result:
         try:
             m["preview_path"] = preview(home, root, m)
@@ -207,6 +223,57 @@ def search(home, root, query="", *, source=None, kind=None, limit=8, params=None
             print(f"미리보기 제외  {m['key']}  {err}", file=sys.stderr)
             m["preview_path"] = None
     return result
+
+
+def suggest(home, root, query, *, source=None, kind="part", params=None, exclude_local_models=False,
+            category=None, variants=False):
+    """Return up to eight distinct review hints without fetching or opening previews."""
+    query = query[:4096]
+    noun = part_groups.normalized(query)
+    plan = suggestions.features(part_groups.ALIASES.get(noun, query))
+    terms = sorted(plan[0] | plan[1])
+    if not terms:
+        return []
+    conditions, args = [], []
+    if category is not None:
+        conditions.append("category=?")
+        args.append(part_groups.category(category))
+    elif kind != "model":
+        inferred = part_groups.infer(query)
+        if inferred:
+            conditions.append("category=?" if kind == "part" else "(kind='model' OR category=?)")
+            args.append(inferred)
+    for col, val in (("source", source), ("kind", kind)):
+        if val:
+            conditions.append(col + "=?")
+            args.append(val)
+    if exclude_local_models:
+        conditions.append("source != 'local'")
+    ranked = []
+    with closing(sqlite3.connect(index(home, root))) as db:
+        if db.execute("SELECT fts FROM v1").fetchone()[0]:
+            conditions.append("rowid IN (SELECT rowid FROM terms WHERE hints MATCH ?)")
+            args.append(" OR ".join(f'"{t}"' for t in terms))
+        # Without FTS5 the same set comparison runs over the scoped rows.
+        sql = "SELECT hints,data,design FROM items WHERE " + (" AND ".join(conditions) or "1")
+        for hints, raw, design in db.execute(sql, args):
+            scored = suggestions.score(plan, set(hints.split()))
+            if scored is None:
+                continue
+            item = json.loads(raw)
+            if compatible(item, params):
+                item["score"], item["matched"] = scored
+                ranked.append((design, item))
+    ranked.sort(key=lambda entry: (-entry[1]["score"], entry[1]["source"] not in LOCAL, entry[1]["key"]))
+    return part_groups.select(ranked, query, variants=variants)
+
+
+def review_batch(rows, *, more=False):
+    """An empty second page is distinct from no evidence on the first."""
+    if not rows:
+        return "abstain", []
+    page = rows[suggestions.FIRST:] if more else rows[:suggestions.FIRST]
+    return ("review" if page else "exhausted"), page
 
 
 def resolve(home, root, key, *, preview_only=False, revision=None):
@@ -344,13 +411,19 @@ def main():
     sub.add_parser("unlink").add_argument("alias")
     sub.add_parser("sources")
     sub.add_parser("index")
-    q = sub.add_parser("search")
-    q.add_argument("query", nargs="?", default="")
-    q.add_argument("--kind", choices=["model", "part"])
-    q.add_argument("--source")
-    q.add_argument("--limit", type=int, default=8)
-    q.add_argument("--param", action="append", default=[])
-    q.add_argument("--partial", action="store_true")
+    for mode in ("search", "suggest"):
+        q = sub.add_parser(mode)
+        q.add_argument("query", nargs="?", default="")
+        q.add_argument("--kind", choices=["model", "part"], default="part" if mode == "suggest" else None)
+        q.add_argument("--source")
+        q.add_argument("--param", action="append", default=[])
+        q.add_argument("--category", type=part_groups.category, help="부품 분류를 지정 (예: hinge 또는 경첩)")
+        if mode == "suggest":
+            q.add_argument("--variants", action="store_true", help="같은 설계의 규격도 각각 표시")
+            q.add_argument("--next", action="store_true", help="같은 조건에서 추가 후보 4~8위만 확인")
+        else:
+            q.add_argument("--limit", type=int, default=8)
+            q.add_argument("--partial", action="store_true")
     q = sub.add_parser("browse")
     q.add_argument("--out", type=Path, required=True)
     for cmd in ("show", "fetch", "function", "rebuild"):
@@ -366,6 +439,8 @@ def main():
             q.add_argument("--out", type=Path, required=True)
             q.add_argument("--reviewed", action="store_true")
     a = parser.parse_args()
+    if getattr(a, "category", None) and a.kind == "model":
+        parser.error("--category는 부품 검색에만 사용할 수 있습니다.")
     home = a.home.expanduser().resolve()
     root = (a.library or home / "library").resolve()
     if a.cmd == "sync":
@@ -404,9 +479,17 @@ def main():
                                    home=home, script=SCRIPTS / "catalog.py")
         result = str(a.out.resolve())
     elif a.cmd == "search":
-        rows = search(home, root, a.query, source=a.source, kind=a.kind, limit=a.limit, params=filters(a.param), partial=a.partial)
+        rows = search(home, root, a.query, source=a.source, kind=a.kind, limit=a.limit, params=filters(a.param),
+                      partial=a.partial, category=a.category)
         result = [{k: m[k] for k in ("key", "kind", "title", "matched", "status", "revision", "preview_path")}
                   for m in rows]
+    elif a.cmd == "suggest":
+        rows = suggest(home, root, a.query, source=a.source, kind=a.kind, params=filters(a.param),
+                       category=a.category, variants=a.variants)
+        status, page = review_batch(rows, more=a.next)
+        result = dict(status=status, more=not a.next and len(rows) > len(page),
+                      candidates=[{k: m[k] for k in ("key", "title", "matched", "revision", "preview_path")}
+                                  for m in with_previews(home, root, page)])
     elif a.cmd == "show":
         result = search(home, root, key=a.key)
         if not result or a.revision is not None and a.revision != result[0]["revision"]:

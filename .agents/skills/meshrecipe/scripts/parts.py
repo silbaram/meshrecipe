@@ -39,6 +39,7 @@ def validate(path, *, manifest=None, stored=False):
             or doc.get("kind") != "part" or not isinstance(doc.get("id"), str)
             or not sources.ID.fullmatch(doc["id"]) or int(doc["id"].rsplit("-v", 1)[1]) < 1):
         raise ValueError("지원되지 않는 부품 명세입니다.")
+    sources.validate_design(doc)
     for key in ("title", "category", "description"):
         if not isinstance(doc.get(key), str) or not doc[key].strip():
             raise ValueError(key)
@@ -325,6 +326,8 @@ def pack(home, name, out):
         raise FileExistsError(dest)
     keys = ("schema", "kind", "id", "title", "description", "category", "tags", "components",
             "parts", "mount", "parameters", "checks", "preview")
+    if "design_id" in doc:
+        keys += ("design_id",)
     files = {**doc["files"], "angle.png": state["proof"]["angle.png"]}
     dest.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dest.parent) as temp:

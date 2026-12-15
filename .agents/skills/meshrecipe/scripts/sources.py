@@ -189,6 +189,13 @@ def _text(value, length):
             and not re.search(r"[\x00-\x1f\x7f]", value))
 
 
+def validate_design(item):
+    if "design_id" in item and item.get("kind") == "part":
+        value = item["design_id"]
+        _require(isinstance(value, str) and re.fullmatch(r"[a-z0-9가-힣][a-z0-9가-힣-]{0,63}", value),
+                 "부품 design_id는 1~64자의 소문자, 한글, 숫자, 하이픈으로 지정하세요.")
+
+
 def _catalog(data, legacy=False):
     _require(isinstance(data, dict) and type(data.get("schema")) is int and data["schema"] == 1
              and isinstance(data.get("items"), list) and len(data["items"]) <= 5000,
@@ -205,6 +212,7 @@ def _catalog(data, legacy=False):
         _require(isinstance(key, str) and len(key.encode("utf-8")) <= 255 and ID.fullmatch(key) and key not in seen
                  and int(key.rsplit("-v", 1)[1]) > 0, "중복되거나 잘못된 항목 ID입니다.")
         seen.add(key)
+        validate_design(item)
         _require(kind in ("model", "part") and item.get("path") == f"{kind}s/{key}",
                  "항목 종류와 상대 경로를 확인하세요.")
         for field in ("title", "category", "description"):
@@ -345,6 +353,8 @@ def _manifest(raw, item):
     files = {k: v for k, v in item["files"].items() if k != "manifest.json"}
     _require(isinstance(data, dict) and data.get("id") == item["id"] and data.get("files") == files,
              "manifest.json과 목록의 파일 정보가 다릅니다.")
+    if item["kind"] == "part":
+        _require(("design_id" in item) == ("design_id" in data), "manifest.json과 목록의 design_id가 다릅니다.")
     for key in item.keys() - {"path", "files"}:
         # Python compares True equal to 1, which would hide a changed schema or parameter type.
         _require(key in data and _encode(data[key]) == _encode(item[key]),

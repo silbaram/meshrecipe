@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 import budget
 import assembly
 import catalog
+import part_groups
 import sqlite3
 import targets
 import library
@@ -68,19 +69,23 @@ def start(args):
     title = args.title or job.name
     family = library.slug(args.family or (selected["family"] if selected and not args.part else job.name))
     tags = args.tag or (selected["tags"] if selected and not args.part else [])
+    part_category = getattr(args, "part_category", None)
     hits = [selected] if selected else []
     if not selected and not args.fresh:
         hits = library.search(root, " ".join([title, family, args.reason, *tags]))
-    catalog_hits = []
+    catalog_review, catalog_hits, extra_hits = None, [], []
     if not selected and not args.fresh and any((data_home() / folder).is_dir()
                                                 for folder in ("sources", "parts")):
         try:
             for warning in catalog.auto_refresh(data_home()):
                 print("저장소 자동 갱신 실패, 이전 목록 사용", warning, file=sys.stderr)
-            query = " ".join([title, family, args.reason, *tags])
-            candidates = catalog.search(data_home(), root, query, partial=True, exclude_local_models=True)
-            catalog_hits = [dict(key=m["key"], revision=m["revision"], matched=m["matched"])
-                            for m in candidates]
+            # A job family describes the whole model, not an explicitly scoped subpart.
+            query = " ".join([title, *([] if part_category else [family]), args.reason, *tags])
+            candidates = catalog.suggest(data_home(), root, query, kind=None, exclude_local_models=True,
+                                         category=part_category)
+            hints = [{k: m[k] for k in ("key", "revision", "matched")} for m in candidates]
+            catalog_review, catalog_hits = catalog.review_batch(hints)
+            _, extra_hits = catalog.review_batch(hints, more=True)
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as err:
             print(f"통합 검색을 건너뜁니다  {err}", file=sys.stderr)
     job.mkdir(parents=True, exist_ok=False)
@@ -106,8 +111,16 @@ def start(args):
                 inputs=inputs, masks=bool(masks), reuse=reuse, library=str(root),
                 fresh=args.fresh, save_library=not args.no_library,
                 matches=[m["id"] for m in hits])
+    if part_category and not selected and not args.fresh:
+        spec["part_category"] = part_category
+    if catalog_review:
+        spec["catalog_review"] = catalog_review
     if catalog_hits:
         spec["catalog_matches"] = catalog_hits
+    if extra_hits:
+        # Pin this run's extra hints without sending them in the default task prompt.
+        write(job / "catalog-more.json", extra_hits)
+        spec["catalog_more"] = "catalog-more.json"
     purpose = getattr(args, "purpose", None)
     if purpose or getattr(args, "tri_budget", None) is not None:
         spec["tri_budget"] = args.tri_budget if args.tri_budget is not None else "auto"
@@ -427,6 +440,7 @@ def main():
             for key in ("family","title","description"):
                 p.add_argument("--" + key)
             p.add_argument("--tag", action="append")
+            p.add_argument("--part-category", type=part_groups.category, help="추천할 부품의 분류를 지정")
             p.add_argument("--library", type=Path, default=library.ROOT)
             p.add_argument("--no-library", action="store_true")
             reuse = p.add_mutually_exclusive_group()

@@ -4,18 +4,36 @@
 
 ## 1. 후보를 좁힌다
 
+시안에서 부품별 용도와 눈으로 확인한 구조를 3~6개 키워드로 정리한다. 예를 들어 “오프로드 블록 타이어 청동색 5스포크”로 검색한다. 가려진 면, 보이지 않는 볼트 수, 추정 치수는 필수 조건에 넣지 않는다. 바퀴와 걸쇠처럼 다른 목표는 따로 검색한다. 기존 분석 단계에서 정리하면 별도 AI 호출이 필요 없다.
+
 `$skillRoot`는 현재 읽은 `SKILL.md`의 폴더다. 명령은 같은 작업 위치와 데이터 홈을 사용한다. 별도 작업공간은 환경 변수 `MESHRECIPE_HOME` 또는 각 도구의 하위 명령 앞에 `--home`으로 지정한다. `job.py`에는 환경 변수를 사용한다.
 
 ```powershell
 $env:PYTHONUTF8 = '1'
 $s = Join-Path $skillRoot 'scripts'
 python -B "$s/catalog.py" sources
-python -B "$s/catalog.py" search '산업용 바퀴' --kind part --param width=330 --param bolt_count=10
+python -B "$s/catalog.py" suggest '산업용 바퀴' --param width=330 --param bolt_count=10
+python -B "$s/catalog.py" suggest '오프로드 다섯 갈래 브론즈 휠'
+# 같은 조건에서 more가 true이고 첫 후보들이 맞지 않을 때만
+python -B "$s/catalog.py" suggest '오프로드 다섯 갈래 브론즈 휠' --next
+python -B "$s/catalog.py" suggest '아치 서랍' --category 손잡이
+python -B "$s/catalog.py" suggest '아치 서랍' --category handle --variants
+python -B "$s/catalog.py" search --category hinge
 python -B "$s/catalog.py" search '걸쇠' --partial
 python -B "$s/catalog.py" browse --out 'catalog.html'
 ```
 
-`local:`은 채택한 완성 모델, `verified:`는 검증이 끝난 로컬 부품이다. 그 외의 접두사는 등록된 저장소의 별칭이다. 동일 ID라도 출처·리비전과 해시를 구별한다. `--source`, `--kind`, `--limit`와 반복 가능한 `--param`을 조합한다. 기본은 모든 단어를 요구한다. `--partial`은 일부 단어만 맞는 후보도 보여 준다. 검색 결과가 많으면 상위 후보의 미리보기부터 본다.
+`suggest`는 부품을 기본 대상으로 하며, `--kind model`은 모델을 찾는다. 한영 동의어와 일부 조사, 색, 구조, “여덟 살”과 “8-spoke” 같은 표현을 표준화한다. 매개변수 범위를 강제하려면 확인한 값만 `--param`으로 지정한다. 검색은 내려받기와 코드 실행을 하지 않는다.
+
+- 부품 종류를 알면 `suggest`나 `search`에 `--category`를 붙인다. 손잡이·걸쇠·경첩·바퀴·바이저는 각각 `handle`, `latch`, `hinge`, `wheel`, `visor`로도 지정한다. 그 외에는 등록한 분류명을 쓴다. 자동 분류는 추천에만 적용한다. 문장에서 한 가지 종류를 식별할 때만 좁히며, 여러 부품을 함께 언급하거나 모호하면 넓게 찾는다. 다른 부품이 딸린 설계는 대상 분류를 명시한다.
+- 추천은 출처·분류·허용 치수를 걸러낸 뒤 설계별 대표 한 개씩 보여 준다. 동점이면 질의에 명시된 mm 수치가 제목과 맞는 규격을 우선한다. 정확한 치수 조건에는 반드시 실제 매개변수명으로 `--param`을 준다. 규격별로 보려면 `--variants`를 붙인다. 전체 목록과 버전 조회는 `search`를 쓴다.
+- 새 부품 명세에서 색이나 크기만 다른 규격은 선택 필드 `"design_id": "arched-pull"`을 공유할 수 있다. 소문자·한글·숫자·하이픈 1~64자를 쓰며 하이픈으로 시작하지 않는다. 축이나 구조가 다르면 설계 ID를 구분한다. 출처와 분류가 같아야 묶인다. ID가 없는 기존 부품은 제목에 구분자로 나뉜 색상 또는 고정 규격과 일치하는 mm 표시가 있고, 나머지 제목·태그·설명·버전·구성·장착 및 검증 조건이 일치할 때만 묶는다. 등록 파일은 그대로 유지한다.
+- `review`이면 미리보기를 최대 3개 비교한다. 점수나 정렬 순서만으로 채택하지 않는다. 맞는 후보를 찾으면 추가 조회를 멈춘다.
+- 맞지 않고 `more`가 참이면 같은 검색 조건에 `--next`를 붙여 4~8위만 확인한다. 그사이 목록이 바뀌었다면 처음부터 조회하고 리비전을 다시 확인한다.
+- `abstain`은 조건에 맞는 근거가 부족한 경우다. `exhausted`는 추가 후보가 없다는 뜻이다. 꼭 필요한 특징만 남겨 한 번 다시 찾을 수 있다. 시안과 맞지 않으면 기존 코드를 가져오지 않고 새로 만든다.
+- `job.py start`에서는 `job.json`의 `catalog_review`, `catalog_matches`를 먼저 본다. 추가 후보가 있으면 `catalog_more`에 적힌 작업 폴더의 `catalog-more.json`을 필요할 때만 읽는다. 첫 후보와 같은 시점에 기록한 추가 목록이다. 항목의 key와 revision으로 아래의 미리보기·코드 검증 절차를 따른다. 일반 작업은 제목·분류·사유·태그를 사용한다. 특정 부품을 찾을 때는 `job.py start --part-category hinge`처럼 지정할 수 있다. 이때 통합 추천은 해당 부품만 검색하고 모델 전체의 family는 검색어에서 뺀다. 여러 부품과 확정된 수치 조건은 따로 `suggest`로 검사한다.
+
+`local:`은 채택한 완성 모델, `verified:`는 검증이 끝난 로컬 부품이다. 그 외의 접두사는 등록된 저장소의 별칭이다. 동일 ID라도 출처·리비전과 해시를 구별한다. `--source`, `--kind`, `--limit`와 반복 가능한 `--param`을 조합한다. 전체 목록·정확한 ID·기존 단어 검색에는 `search`를 쓴다. 기본은 모든 단어를 요구한다. `--partial`은 일부 단어만 맞는 후보도 보여 준다.
 
 | 시안과 비교한 결과 | 작업 |
 | --- | --- |
