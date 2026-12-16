@@ -4,6 +4,7 @@ Supply one or more front.png, left.png, right.png, back.png masks. Use opaque
 white on black (binary), or cutouts with transparent background (alpha >= 128).
 Leave a clear border. Only 8-bit non-interlaced gray, gray+alpha, RGB, RGBA PNGs.
 Render both reviews with review.py --alpha and the same frame.json.
+Optional landmarks are centers of named mesh groups in each mask's own pixels.
 """
 import argparse
 from dataclasses import dataclass
@@ -176,7 +177,94 @@ def scores(a, b):
     return dict(base_iou=a, refined_iou=b, delta=b-a)
 
 
-def compare(masks, base, refined, legacy_rgb=False):
+def _vector(value, size):
+    return (isinstance(value, list) and len(value) == size
+            and all(type(x) in (int, float) and math.isfinite(x) for x in value))
+
+
+def load_landmarks(path, views):
+    """Validate only the explicitly supplied annotations. Each view has its own names."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate key in landmarks JSON")
+        return obj
+
+    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    if not isinstance(data, dict) or not data or not data.keys() <= set(views):
+        raise ValueError("Expected landmarks for one or more views with reference masks")
+    for view, items in data.items():
+        if not isinstance(items, list) or not items:
+            raise ValueError(f"{view}: expected a nonempty list of landmarks")
+        names = set()
+        for item in items:
+            if not isinstance(item, dict) or item.keys() != {"name", "nodes", "point"}:
+                raise ValueError(f"{view}: each landmark needs name, nodes and point")
+            name, nodes = item["name"], item["nodes"]
+            if not isinstance(name, str) or not name.strip() or name in names:
+                raise ValueError(f"{view}: empty or duplicate landmark name")
+            names.add(name)
+            if not (isinstance(nodes, list) and nodes and all(isinstance(n, str) and n.strip() for n in nodes)
+                    and len(set(nodes)) == len(nodes) and _vector(item["point"], 2)):
+                raise ValueError(f"{view}: {name}: expected unique mesh names and a finite [x, y] point")
+    return data
+
+
+def _mesh_bounds(folder, frame):
+    audit = json.loads((folder / "audit.json").read_text(encoding="utf-8-sig"))
+    try:
+        meshes = audit["source"]["meshes"]
+        if audit["frame"] != frame or not isinstance(meshes, list):
+            raise ValueError(f"Expected a matching review audit in {folder}")
+        boxes = {}
+        for mesh in meshes:
+            name, box = mesh["name"], mesh["bounds"]
+            if (not isinstance(name, str) or name in boxes or not _vector(box["min"], 3)
+                    or not _vector(box["max"], 3) or any(a > b for a, b in zip(box["min"], box["max"]))):
+                raise ValueError(f"Invalid or ambiguous mesh bounds in {folder}")
+            boxes[name] = box
+        return boxes
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"Invalid mesh audit in {folder}") from exc
+
+
+def _project(boxes, nodes, view, frame, alignment):
+    missing = set(nodes) - boxes.keys()
+    if missing:
+        raise ValueError(f"{view}: missing landmark meshes {sorted(missing)}")
+    # World-space center of the union of the boxes, relative to the fixed camera.
+    x, y, z = [(min(boxes[n]["min"][i] for n in nodes) + max(boxes[n]["max"][i] for n in nodes))
+               * 0.5 - frame["center"][i] for i in range(3)]
+    vx, vy, _ = VIEWS[view]
+    # Invert the same mask-to-render transform for both models. Image Y points down.
+    projected = [(frame["size"] * (0.5 + d / frame["ortho_scale"]) - offset) / alignment["scale"]
+                 for d, offset in zip((vx * y - vy * x, -z), alignment["offset_px"])]
+    if not _vector(projected, 2):
+        raise ValueError(f"{view}: nonfinite landmark projection")
+    return projected
+
+
+def _landmark_report(data, frame, rows, sizes, base, refined):
+    models = [_mesh_bounds(folder, frame) for folder in (base, refined)]
+    points = []
+    for view, items in data.items():
+        for item in items:
+            point = item["point"]
+            if any(not 0 <= p < n for p, n in zip(point, sizes[view])):
+                raise ValueError(f"{view}: {item['name']}: point outside the mask")
+            a, b = [_project(boxes, item["nodes"], view, frame, rows[view]["alignment"]) for boxes in models]
+            start, end = math.dist(a, point), math.dist(b, point)
+            points.append(dict(view=view, name=item["name"], point=point, base_px=a, refined_px=b,
+                               base_error_px=start, refined_error_px=end, delta_px=end-start))
+    report = dict(count=len(points), points=points)
+    for stage in ("base", "refined"):
+        errors = [p[f"{stage}_error_px"] for p in points]
+        report[f"{stage}_mean_px"] = sum(errors) / len(errors)
+        report[f"{stage}_max_px"] = max(errors)
+    return report
+
+
+def compare(masks, base, refined, legacy_rgb=False, landmarks=None):
     views = [v for v in VIEWS if (masks / f"{v}.png").is_file()]
     if not views:
         raise ValueError("Supply at least one prepared front.png, left.png, right.png or back.png")
@@ -192,13 +280,15 @@ def compare(masks, base, refined, legacy_rgb=False):
             and all(frame["views"].get(v) == VIEWS[v] for v in views)):
         raise ValueError("Expected review.py orthographic frame.json")
     mode = "legacy" if legacy_rgb else "alpha"
-    rows, warnings = {}, []
+    annotations = load_landmarks(landmarks, views) if landmarks is not None else None
+    rows, warnings, sizes = {}, [], {}
     if legacy_rgb:
         warnings.append("Approximate RGB segmentation. Background-colored parts may be lost. Prefer --alpha.")
     if len(views) < len(VIEWS):
         warnings.append("Unscored views: " + ", ".join(v for v in VIEWS if v not in views))
     for view in views:
         ref = load_mask(masks / f"{view}.png")
+        sizes[view] = ref.w, ref.h
         a, b = [load_mask(d / f"{view}.png", mode) for d in (base, refined)]
         if not a.w == a.h == b.w == b.h == frame["size"]:
             raise ValueError(f"{view}: render dimensions do not match frame.json")
@@ -208,7 +298,7 @@ def compare(masks, base, refined, legacy_rgb=False):
         if row["delta"] < 0:
             warnings.append(f"{view}: silhouette IoU decreased ({row['delta']:+.8f})")
     a, b = [sum(row[k] for row in rows.values()) / len(rows) for k in ("base_iou", "refined_iou")]
-    return dict(**scores(a, b), views=rows, warnings=warnings, render_mode=mode,
+    report = dict(**scores(a, b), views=rows, warnings=warnings, render_mode=mode,
                 inputs={k: str(d.resolve()) for k, d in (("masks", masks), ("base", base), ("refined", refined))},
                 method="Per view, center reference on base bounds and match longest side uniformly. "
                        "Nearest pixel centers. Reuse this mask on refined. Equal mean of scored views.",
@@ -216,6 +306,12 @@ def compare(masks, base, refined, legacy_rgb=False):
                              "Per-view fitting removes absolute scale and position of the base.",
                              "Silhouette IoU does not measure depth, internal features or part contact. "
                              "Pixel sampling can cause small changes."])
+    if annotations:
+        report["landmarks"] = _landmark_report(annotations, frame, rows, sizes, base, refined)
+        report["inputs"]["landmarks"] = str(landmarks.resolve())
+        report["limitations"].append("Landmarks use mesh-group bounds centers in each mask's pixels. "
+                                     "They ignore occlusion and depend on manual annotation.")
+    return report
 
 
 def main():
@@ -223,11 +319,12 @@ def main():
     for name in ("masks", "base", "refined", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--legacy-rgb", action="store_true", help="Estimate original Workbench RGB masks")
+    parser.add_argument("--landmarks", type=Path, help="Optional per-view reference centers in mask pixels")
     args = parser.parse_args()
     try:
         if args.out.suffix.lower() != ".json" or args.out.exists():
             raise ValueError("--out must name a new .json file")
-        report = compare(args.masks, args.base, args.refined, args.legacy_rgb)
+        report = compare(args.masks, args.base, args.refined, args.legacy_rgb, args.landmarks)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with args.out.open("x", encoding="utf-8") as stream:
             json.dump(report, stream, indent=2, ensure_ascii=False, allow_nan=False)

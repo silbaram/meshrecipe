@@ -1,5 +1,7 @@
 """Offline workflow regressions. Every job and library is disposable."""
 from pathlib import Path
+from contextlib import redirect_stdout
+import io
 from types import SimpleNamespace
 import sys
 import tempfile
@@ -10,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/mes
 import job
 import library
 import quality_gate as gate
+from test_silhouette import write_png
 from records import VIEWS, digest, read, write, result
 
 
@@ -193,6 +196,52 @@ class PipelineTest(unittest.TestCase):
         data["hashes"].pop("review/back.png")
         write(rec, data, replace=True)
         self.assertIn("refined", gate.collect(self.path)[1])
+
+    def test_landmarks_are_explicit_and_frozen_at_start(self):
+        source = self.root/"front.png"
+        write_png(source, (8, 8), lambda x, y: bytes([255 if 2 <= x < 6 and 2 <= y < 6 else 0]), mode=0)
+        marks = self.root/"marks.json"
+        write(marks, {"front": [dict(name="Panel", nodes=["Panel"], point=[4, 4])]})
+        folder = self.root/"points"
+        args = SimpleNamespace(job=folder, library=self.collection, route="precision", reference=source,
+                               views=None, part=[], from_code=False, reuse=None, fresh=True, no_library=True,
+                               tag=[], title="Case", reason="test", family="case", description="",
+                               masks=None, landmarks=marks)
+        with self.assertRaisesRegex(ValueError, "--masks"):
+            job.start(args)
+        self.assertFalse(folder.exists())
+        args.masks = self.root
+        with redirect_stdout(io.StringIO()):
+            job.start(args)
+        frozen = folder/"masks/landmarks.json"
+        self.assertEqual(job.checked_spec(folder)["inputs"]["masks/landmarks.json"], digest(marks))
+        marks.unlink()
+        job.checked_spec(folder)
+        frozen.write_text("{}", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            job.checked_spec(folder)
+
+    def test_report_exposes_regressing_view_and_landmark(self):
+        row = dict(base_iou=.91, refined_iou=.90, delta=-.01)
+        mark = dict(name="Case | lid", view="left", base_error_px=2, refined_error_px=5, delta_px=3)
+        marks = dict(count=1, base_mean_px=2, refined_mean_px=5, base_max_px=2, refined_max_px=5, points=[mark])
+        scores = dict(base_iou=.90, refined_iou=.92, delta=.02, warnings=[],
+                      views={"left": row}, landmarks=marks)
+        path = self.refined/"silhouette.json"
+        write(path, scores)
+        record = self.refined.parent/"result.json"
+        rec = read(record)
+        rec["hashes"]["silhouette.json"] = digest(path)
+        write(record, rec, replace=True)
+        summary = gate.evidence(self.path, *gate.collect(self.path))["candidates"]["refined"]["silhouette"]
+        self.assertEqual(summary["views"]["left"], row)
+        self.assertEqual(summary["landmarks"]["regressions"], 1)
+        self.verdict()
+        job.finish(self.args)
+        report = (self.path/"final/report.md").read_text(encoding="utf-8")
+        self.assertIn("좌측면 | 91.00% | 90.00% | -1.00", report)
+        self.assertIn("Case &#124; lid | 2.00 | 5.00 | +3.00", report)
+        self.assertTrue(gate.comparison_lines(dict(base_iou=.90, refined_iou=.92), "refined"))
 
     def test_unrecorded_silhouette_invalidates_candidate(self):
         self.verdict()

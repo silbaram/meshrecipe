@@ -38,9 +38,40 @@ def evidence(job, valid, skipped):
                    contacts=audit.get("contacts", []), geometry_checked=rt.get("geometry_checked_parts"))
         if (path / "silhouette.json").exists():
             scores = read(path / "silhouette.json")
-            row["silhouette"] = {k: scores[k] for k in ("base_iou", "refined_iou", "delta", "warnings")}
+            summary_iou = {k: scores[k] for k in ("base_iou", "refined_iou", "delta", "warnings")}
+            summary_iou["views"] = {view: {k: r[k] for k in ("base_iou", "refined_iou", "delta")}
+                                    for view, r in scores.get("views", {}).items()}
+            if "landmarks" in scores:
+                anchors = scores["landmarks"]
+                metrics = {k: v for k, v in anchors.items() if k != "points"}
+                metrics["regressions"] = sum(p["delta_px"] > 0 for p in anchors["points"])
+                metrics["worst"] = max(anchors["points"], key=lambda p: p["refined_error_px"])
+                summary_iou["landmarks"] = metrics
+            row["silhouette"] = summary_iou
         summary[s] = row
     return dict(evidence=fingerprint, candidates=summary, excluded=skipped)
+
+
+def comparison_lines(scores, stage):
+    """Label both inputs explicitly, since the selected model may be the base."""
+    labels = {"front": "정면", "left": "좌측면", "right": "우측면", "back": "후면"}
+    text = ["", f"입력 마스크 기준 평균 IoU  {scores['base_iou']:.2%} → "
+            f"{scores['refined_iou']:.2%} · [시점별 수치](silhouette.json)"]
+    if scores.get("views"):
+        text += ["", f"| 외곽 IoU | 초안 | {stage} | 변화(%p) |", "|---|---:|---:|---:|"]
+        for view, row in scores["views"].items():
+            text.append(f"| {labels[view]} | {row['base_iou']:.2%} | {row['refined_iou']:.2%} | "
+                        f"{100 * row['delta']:+.2f} |")
+    if landmarks := scores.get("landmarks"):
+        text += ["", f"기준점 {landmarks['count']}개의 평균 위치 오차는 {landmarks['base_mean_px']:.2f} → "
+                 f"{landmarks['refined_mean_px']:.2f} px, 최대 오차는 {landmarks['base_max_px']:.2f} → "
+                 f"{landmarks['refined_max_px']:.2f} px이다. 각 마스크에서 부품 경계 상자의 중심을 비교했다.",
+                 "", f"| 시점 | 기준점 | 초안(px) | {stage}(px) | 오차 변화(px) |", "|---|---|---:|---:|---:|"]
+        for p in landmarks["points"]:
+            name = " ".join(p["name"].splitlines()).replace("|", "&#124;")
+            text.append(f"| {labels[p['view']]} | {name} | {p['base_error_px']:.2f} | "
+                        f"{p['refined_error_px']:.2f} | {p['delta_px']:+.2f} |")
+    return text
 
 
 def decide(args, valid, evidence_data):

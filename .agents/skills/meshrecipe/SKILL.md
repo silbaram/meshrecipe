@@ -23,10 +23,10 @@ description: "블렌더(Blender)에서 특정 사물을 3D로 제작·수정·�
 
 1. [실행 절차](references/run.md)에 따라 `scripts/job.py doctor`로 환경을 확인한다. 시안과 원형이 모두 없으면 제작에 필요한 자료를 요청한다.
 2. 처음부터 만들거나 독립 비교를 요청하면 기존 자료를 검색·열람하지 않고 `--fresh`를 쓴다. 특정 ID를 지정하면 그 버전만 확인한다. 그 외에는 [모델 관리](references/library.md)에 따라 시안과 후보의 구조를 대조한다. 등록 생략은 `--no-library`로 별도 지정한다.
-3. [원화 분석](references/analyze.md) 기준으로 단순 외피와 반복 부품은 `simple`, 복잡한 단면·맞물림·정밀 치수는 `precision`을 고른다. 부품별 편집만으로 정밀 경로를 고르지 않는다. `start`에 사용자 지정 경로와 요청한 [예산](references/budget.md)을 반영한다. 검증 부품을 조립할 때는 초안 작성 전에 [조립 절차](references/parts.md)에 따라 `assembly.py seed`를 실행한다.
+3. [원화 분석](references/analyze.md) 기준으로 단순 외피와 반복 부품은 `simple`, 복잡한 단면·맞물림·정밀 치수는 `precision`을 고른다. 부품별 편집만으로 정밀 경로를 고르지 않는다. `start`에 사용자 지정 경로와 요청한 [예산](references/budget.md)을 반영한다. 정투영 시안에서 주요 부품 위치를 수치로 검수할 때는 [마스크와 기준점](references/run.md#준비)을 함께 지정한다. 검증 부품을 조립할 때는 초안 작성 전에 [조립 절차](references/parts.md)에 따라 `assembly.py seed`를 실행한다.
 4. `job.json`의 `analyst` → `agents` → `reviewer` 순으로 위임한다. 패키지 `roles/<name>.toml`의 지침과 추론 수준, 해당 작업·시안·참고 문서의 절대 경로, 요청 범위와 보존 대상을 전달한다. 지원하면 `spawn_agent`에 `fork_turns="none"`과 지정된 `reasoning_effort`를 쓴다. 위임할 수 없으면 각 단계를 직접 진행하고 `local`로 기록한다.
 5. 분석 결과를 `analysis.md`에 남긴다. 제작·보강 담당은 [제작 규약](references/modeling.md)을 따른다. 단계별 코드를 검토하고 백그라운드 Blender로 실행한다. 부분 수정은 편집 범위 밖의 메시를 가능한 첫 단계부터 잠그고 필요한 접합 쌍을 지정한다.
-6. 독립 검수자는 원화와 각 후보의 렌더, `inspect` 결과를 [검수 형식](references/run.md#독립-검수와-채택)에 따라 대조한다. 필요하면 최초 초안에서 유효한 변경을 포함해 `retry`로 한 번 재보강하고 다시 검수한다. `finish --choose auto`로 채택한다.
+6. 독립 검수자는 원화와 각 후보의 렌더, `inspect` 결과를 [검수 형식](references/run.md#독립-검수와-채택)에 따라 대조한다. 마스크와 기준점이 있으면 면별 외곽과 부품 위치가 악화된 곳도 밝힌다. 필요하면 최초 초안에서 유효한 변경을 포함해 `retry`로 한 번 재보강하고 다시 검수한다. `finish --choose auto`로 채택한다.
 
 ## 전달
 

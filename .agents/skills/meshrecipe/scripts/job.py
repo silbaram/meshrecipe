@@ -22,6 +22,7 @@ import material_plan
 import library
 import quality_gate
 import material_check
+import silhouette
 from records import (REFERENCE_VIEWS, ROUTES, SCRIPTS, SKILL, STAGES, checked_audit, checked_spec,
                      copy, data_home, digest, file_in, read, result, write)
 
@@ -67,6 +68,11 @@ def start(args):
         masks = [args.masks / (v + ".png") for v in REFERENCE_VIEWS if (args.masks / (v + ".png")).is_file()]
         if not masks:
             raise ValueError("마스크 폴더에서 front, left, right, back PNG를 찾지 못했습니다.")
+    landmarks = getattr(args, "landmarks", None)
+    if landmarks:
+        if not masks:
+            raise ValueError("--landmarks에는 같은 시점의 --masks가 필요합니다.")
+        silhouette.load_landmarks(landmarks, [mask.stem for mask in masks])
     title = args.title or job.name
     family = library.slug(args.family or (selected["family"] if selected and not args.part else job.name))
     tags = args.tag or (selected["tags"] if selected and not args.part else [])
@@ -99,6 +105,8 @@ def start(args):
         (job / stage).mkdir()
     for mask in masks:
         copy(mask, job / "masks" / mask.name)
+    if landmarks:
+        copy(landmarks, job / "masks" / "landmarks.json")
     reuse = library.seed(root, job, selected, mode, args.part) if selected else None
     inputs = {p.relative_to(job).as_posix(): digest(p)
               for directory in ("masks", "base/reuse", "source")
@@ -298,9 +306,11 @@ def run(args):
         if audit["frame"] != base_audit["frame"]:
             raise ValueError("두 검증 장면의 카메라가 다릅니다.")
         if spec.get("masks"):
+            annotations = "masks/landmarks.json"
+            options = ["--landmarks", str(job / annotations)] if annotations in spec.get("inputs", {}) else []
             subprocess.run([sys.executable, "-B", str(SCRIPTS / "silhouette.py"), "--base", str(base / "review"),
                             "--refined", str(review), "--masks", str(job / "masks"),
-                            "--out", str(target / "silhouette.json")], check=True)
+                            "--out", str(target / "silhouette.json"), *options], check=True)
         subprocess.run([sys.executable, "-B", str(SCRIPTS / "compare.py"), "--base", str(base / "review"),
                         "--refined", str(review), "--reference", str(job / spec["reference"]),
                         "--labels", base_label, label, "--out", str(target / "compare.html")], check=True)
@@ -359,8 +369,7 @@ def finish(args):
         entries += ["", "[전후 비교](compare.html)"]
         if (comparison / "silhouette.json").exists():
             scores = read(comparison / "silhouette.json")
-            entries += ["", f"입력 마스크 기준 평균 IoU  {scores['base_iou']:.2%} → "
-                        f"{scores['refined_iou']:.2%} · [시점별 수치](silhouette.json)"]
+            entries += quality_gate.comparison_lines(scores, comparison.parent.name)
     else:
         entries += ["", "검증에 성공한 보강본이 없어 초안만 채택했다. 전후 비교는 생략했다."]
     for s, reason in skipped.items():
@@ -512,6 +521,7 @@ def main():
             p.add_argument("--part", action="append", default=[])
             p.add_argument("--from-code", action="store_true")
             p.add_argument("--masks", type=Path)
+            p.add_argument("--landmarks", type=Path, help="마스크별 부품 이름과 기준점 좌표가 담긴 JSON")
         elif name == "run":
             p.add_argument("--stage", choices=STAGES, required=True)
             p.add_argument("--executed-as", choices=[*LABEL, "local"], required=True)

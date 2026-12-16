@@ -75,6 +75,82 @@ class SilhouetteTest(unittest.TestCase):
         self.assertEqual(len(report["warnings"]), 1)
         self.assertIn("right", report["warnings"][0])
 
+    def landmark_fixture(self, center=None):
+        self.frame.update(ortho_scale=12, center=center or [0, 0, 0])
+        for i, folder in enumerate((self.a, self.b)):
+            # The two boxes have a combined center at (1, 2, 1), then (2, 1, 1).
+            meshes = [dict(name=name, bounds=dict(min=[i, -1-i, -1], max=[x+i, y-i, 3]))
+                      for name, x, y in (("Tray", 1, 2), ("Lid", 2, 5))]
+            audit = dict(frame=self.frame, source=dict(meshes=meshes))
+            (folder / "audit.json").write_text(json.dumps(audit), encoding="utf-8")
+            (folder / "frame.json").write_text(json.dumps(self.frame), encoding="utf-8")
+        return self.ref / "landmarks.json", dict(name="Case", nodes=["Tray", "Lid"], point=[8, 5])
+
+    def test_landmark_group_centers_and_view_directions(self):
+        path, case = self.landmark_fixture()
+        for view in ("left", "right", "back"):
+            for directory in self.dirs:
+                rectangle(directory / (view + ".png"))
+        data = {v: [dict(case, point=[x, 5])] for v, x in (("front", 8), ("back", 5), ("left", 8), ("right", 4))}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertNotIn("landmarks", s.compare(*self.dirs))
+        result = s.compare(*self.dirs, landmarks=path)
+        self.assertEqual(result["warnings"], [])  # Regressions remain advisory.
+        stats = result["landmarks"]
+        self.assertEqual(stats["count"], 4)
+        self.assertAlmostEqual(stats["base_mean_px"], 0.25)
+        self.assertAlmostEqual(stats["refined_mean_px"], 0.75)
+        self.assertAlmostEqual(stats["base_max_px"], 1)
+        self.assertAlmostEqual(stats["refined_max_px"], 1)
+        by_view = {p["view"]: p for p in stats["points"]}
+        for view, x, changed in (("front", 7, 8), ("back", 5, 4), ("left", 8, 7), ("right", 4, 5)):
+            row = by_view[view]
+            self.assertEqual(row["name"], "Case")
+            self.assertEqual(row["point"], data[view][0]["point"])
+            self.assertEqual(row["base_px"], [x, 5])
+            self.assertEqual(row["refined_px"], [changed, 5])
+            self.assertEqual(row["delta_px"], -1 if view == "front" else 1)
+
+    def test_landmark_cli_inverts_fixed_alignment(self):
+        path, case = self.landmark_fixture(center=[1, 2, 1])
+        rectangle(self.ref / "front.png", (1, 6, 2, 2), mode=0, size=(6, 10))
+        rectangle(self.b / "front.png", (5, 4, 4, 4))
+        path.write_text(json.dumps({"front": [dict(case, point=[2.5, 7])]}), encoding="utf-8")
+        out = self.root / "report.json"
+        subprocess.run([sys.executable, "-B", s.__file__, "--masks", self.ref, "--base", self.a,
+                        "--refined", self.b, "--landmarks", path, "--out", out], check=True, capture_output=True)
+        row, = json.loads(out.read_text(encoding="utf-8"))["landmarks"]["points"]
+        self.assertEqual(row["base_px"], [2, 7])
+        self.assertEqual(row["refined_px"], [2.5, 7])
+        self.assertEqual((row["base_error_px"], row["refined_error_px"], row["delta_px"]), (0.5, 0, -0.5))
+
+    def test_invalid_landmark_input(self):
+        path, case = self.landmark_fixture()
+        invalid = [None, {}, {"front": []}, {"left": [case]}, {"front": [case, case]}, {"front": [None]}]
+        for kwargs in (dict(name=" "), dict(nodes=[]), dict(nodes=["Tray", "Tray"]), dict(nodes=["Missing"]),
+                       dict(nodes="Tray"), dict(point=[0]), dict(point=[True, 1]), dict(point=[1, 12]),
+                       dict(point=[-1, 1]), dict(point=[float("nan"), 1]), dict(point=[1, float("inf")])):
+            invalid.append({"front": [dict(case, **kwargs)]})
+        for data in invalid:
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                s.compare(*self.dirs, landmarks=path)
+        path.write_text('{"front": [], "front": []}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Duplicate key"):
+            s.compare(*self.dirs, landmarks=path)
+
+    def test_landmark_requires_matching_mesh_audits(self):
+        path, case = self.landmark_fixture()
+        path.write_text(json.dumps({"front": [case]}), encoding="utf-8")
+        audit = self.b / "audit.json"
+        data = json.loads(audit.read_text(encoding="utf-8"))
+        meshes = data["source"]["meshes"]
+        for replacement in (dict(data, frame={}), dict(data, source=dict(meshes=meshes[:1])),
+                            dict(data, source=dict(meshes=meshes + meshes))):
+            audit.write_text(json.dumps(replacement), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                s.compare(*self.dirs, landmarks=path)
+
     def test_unclear_reference_or_missing(self):
         file = self.ref / "front.png"
         for color in ((b"\0", b"\xfe"), (b"\xff", b"\0"), (b"\0", b"\0")):
