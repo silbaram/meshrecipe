@@ -70,7 +70,11 @@ else:
 """, encoding="utf-8")
     invoke(exe, negative, [], root, root / "reversed.log")
     assert {t["role"] for t in report["textures"]} == {"base_color", "metallic_roughness", "normal"}
+    raw = (out / "model.fbx").read_bytes()
+    assert all(p.encode("utf-8") not in raw for p in (str(root), root.as_posix()))
     for row in report["textures"]:
+        if row["embedded"]:
+            assert row["file"].encode("utf-8") in raw.replace(b"\\", b"/")
         assert report["bindings"]["paint"][row["role"]] == dict(file=row["file"], uv=0)
         assert row["embedded"] == (row["role"] != "metallic_roughness")
         assert digest(out / row["file"]) == row["sha256"]
@@ -82,6 +86,29 @@ else:
     else:
         raise AssertionError("Existing FBX output should be protected")
     assert all(digest(p) == sha for p, sha in hashes.items())
+    # A bad later LOD must not leave a valid-looking partial set. Then retry
+    # the same batch with a plain GLB to detect material carryover from PBR.
+    plain = root / "plain.glb"
+    plain.write_bytes(b"broken")
+    dirs = [root / "LOD0", root / "LOD1"]
+    for folder in dirs:
+        folder.mkdir()
+    batch = ["--glb", source, plain, "--out", *dirs]
+    try:
+        invoke(exe, worker, batch, root, root / "partial.log")
+    except ValueError:
+        assert b"plain.glb" in (root / "partial.log").read_bytes()
+        assert all(not list(folder.iterdir()) for folder in dirs)
+    else:
+        raise AssertionError("Broken second level should fail the batch")
+    plain.write_bytes(encode(*fixture()))
+    invoke(exe, worker, batch, root, root / "batch.log")
+    for folder, src in zip(dirs, (source, plain)):
+        receipt = read(folder / "fbx.json")
+        assert receipt["passed"] and receipt["source_sha256"] == digest(src)
+        assert receipt["fbx_sha256"] == digest(folder / "model.fbx")
+        assert receipt["textures"] == (report["textures"] if src == source else [])
+        assert (folder / "model.fbm").exists() == (src == source)
     print("FBX reimport passed, including an instance, two UV layers, PBR sidecars and existing output protection")
 
 

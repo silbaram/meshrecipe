@@ -19,7 +19,7 @@ from records import read, write
 class Surface:
     """World-space samples. Never retain evaluated Blender references across graph updates."""
 
-    def __init__(self, obj, graph):
+    def __init__(self, obj, graph, *, count_corners=True):
         ev = obj.evaluated_get(graph)
         mesh = ev.data
         # The review frame, GLB bounds and pixel-size threshold are all in metres.
@@ -33,8 +33,10 @@ class Surface:
         self.count = len(self.faces)
         # The GLB exporter splits positions at discontinuous corner normals.
         # This ignores UV seams. The exported file is measured independently.
-        self.corners = len({(loop.vertex_index, *normal.vector)
-                            for loop, normal in zip(mesh.loops, mesh.corner_normals)})
+        self.corners = None
+        if count_corners:
+            self.corners = len({(loop.vertex_index, *normal.vector)
+                                for loop, normal in zip(mesh.loops, mesh.corner_normals)})
         self.euler = len(mesh.vertices) - len(mesh.edges) + len(mesh.polygons)
         self.tree = None
 

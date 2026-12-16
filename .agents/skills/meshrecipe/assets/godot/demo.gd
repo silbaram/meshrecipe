@@ -5,8 +5,8 @@ const DIMS = Vector2i(1920, 1080)
 const MODES = ["base", "lod", "instanced", "combined"]
 var canvas: SubViewport
 var camera: Camera3D
-var fleet := Fleet.new()
-var hud := Label.new()
+var fleet: Fleet
+var hud: Label
 var manifest: String
 var config: Dictionary
 var center: Vector3
@@ -77,8 +77,10 @@ func studio():
     canvas.add_child(camera)
     camera.current=true
 
+    fleet = Fleet.new()
     canvas.add_child(fleet)
     if not benchmark:
+        hud = Label.new()
         var preview := TextureRect.new()
         preview.texture = canvas.get_texture()
         preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -231,6 +233,10 @@ func measure(n: int) -> Dictionary:
     row.merge({"mode": MODES[mode], "copies": n, "frames": frames.size(),
         "fps": 1000000.0*frames.size()/(previous-start), "p95_ms": frames[ceili(frames.size()*.95)-1],
         "gpu_ms": gpu/frames.size(),
+        # End-of-sample device totals include the engine and all resident LODs.
+        "texture_bytes_device": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED),
+        "buffer_bytes_device": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED),
+        "video_bytes_device": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED),
         "draws": canvas.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME),
         "shadows": canvas.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME),
         "primitives": canvas.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)})

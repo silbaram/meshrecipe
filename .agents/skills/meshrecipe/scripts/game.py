@@ -244,13 +244,14 @@ def build(args, exe, invoke, temp, stage):
     check = temp / "check.json"
     write(check, dict(verify=outputs))
     invoke(exe, SCRIPTS / "game_lod.py", ["--plan", check], temp, temp / "check.log")
+    if args.fbx:
+        invoke(exe, SCRIPTS / "game_fbx.py",
+               ["--glb", *outputs, "--out", *(Path(p).parent for p in outputs)], temp, temp / "fbx.log")
     for entry in manifest["levels"]:
         path = stage / entry["glb"]
         folder = path.parent
         report = read(folder / "glb.json")
         if args.fbx:
-            invoke(exe, SCRIPTS / "game_fbx.py", ["--glb", path, "--out", folder],
-                   temp, temp / f"{folder.name}.log")
             fbx = read(folder / "fbx.json")
             if fbx["source_sha256"] != entry["glb_sha256"] or fbx["fbx_sha256"] != digest(folder / "model.fbx"):
                 raise ValueError("FBX 입력 또는 출력 해시 불일치")

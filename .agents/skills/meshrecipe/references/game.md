@@ -71,3 +71,5 @@ godot --path Godot --disable-vsync --audio-driver Dummy --rendering-method forwa
 ```
 
 근거리와 원거리 왕복 후 한 위치에서 단계별 화면을 저장한다. 이어 1920×1080에서 1·10·50·100대, 네 모드를 시험한다. `results.json`의 FPS, 프레임 시간 95백분위, 화면·그림자 드로 콜, 실제 단계와 스크린샷을 함께 본다. 로딩과 전환 비용은 정상 상태 FPS에 포함되지 않는다. 단일 고정 장면의 수치는 대상 기기와 실제 게임에서 다시 측정한다.
+
+각 측정 끝의 `video_bytes_device`, `texture_bytes_device`, `buffer_bytes_device`는 Godot이 보고한 전체 비디오 메모리와 텍스처·버퍼 사용량(바이트)이다. 엔진과 상주 LOD가 포함되므로 세 값을 합산하거나 특정 모델 한 대의 비용으로 환산하지 않는다. 장치가 값을 제공하지 않거나 0을 반환하면 미측정으로 해석한다.

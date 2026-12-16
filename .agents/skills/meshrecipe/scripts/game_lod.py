@@ -30,7 +30,8 @@ def reduced(obj, original, graph, tolerance, base_surface, max_error, quality):
     faces = mesh.loop_triangles
     if not faces or len(faces) >= sum(len(row[2]) // 3 for row in original):
         return None
-    candidate = Surface(obj, graph)
+    # LOD output counts split vertices directly from the packed attributes below.
+    candidate = Surface(obj, graph, count_corners=False)
     if (base_surface.euler != candidate.euler or any(
             actual > before for actual, before in zip(edge_counts(candidate), base_surface.edges_before))):
         quality["topology_rejections"] += 1
@@ -188,7 +189,7 @@ def generate(source, root, ratios):
             eligible[name] = count
     bpy.context.view_layer.update()
     graph = bpy.context.evaluated_depsgraph_get()
-    surfaces = {name: Surface(objects[name], graph) for name in eligible}
+    surfaces = {name: Surface(objects[name], graph, count_corners=False) for name in eligible}
     reducers = {}
     for name, count in eligible.items():
         if surfaces[name].count != count:

@@ -1,10 +1,12 @@
-"""Export and independently reimport one static MeshRecipe GLB in a disposable Blender."""
+"""Export and independently reimport static GLBs in one disposable Blender process."""
 import argparse
 from collections import Counter, defaultdict
+from contextlib import ExitStack, nullcontext
 from hashlib import sha256
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import bpy
 import numpy as np
@@ -104,6 +106,26 @@ def prepare_media(doc, parts, slots, images, folder):
     return files.values(), bindings
 
 
+def portable_paths(files):
+    """Blender COPY also writes the build machine path to Video and Texture fields."""
+    if not files:
+        return nullcontext()
+    from io_scene_fbx import export_fbx_bin
+    original = getattr(export_fbx_bin, "_gen_vid_path", None)
+    if not callable(original):
+        return nullcontext()  # Other exporter versions still have to pass the path check.
+    allowed = {row["file"] for row, _ in files}
+
+    def relative(image, scene_data):
+        _, name = original(image, scene_data)
+        name = Path(name).as_posix()
+        check(name in allowed, f"FBX 이미지 상대 경로 불일치  {name}")
+        return name, name
+
+    # Only affect this export in the disposable background process.
+    return patch.object(export_fbx_bin, "_gen_vid_path", relative)
+
+
 def export(src, folder):
     source_sha = digest(src)
     measure(src)
@@ -126,9 +148,15 @@ def export(src, folder):
           "GLB 노드 이름 또는 메시 공유 불일치")
     files, bindings = prepare_media(doc, parts, slots, before[2], folder)
     path = folder / "model.fbx"
-    check("FINISHED" in bpy.ops.export_scene.fbx(
-        filepath=str(path), object_types={"MESH"}, use_mesh_modifiers=False, bake_anim=False,
-        path_mode="COPY", embed_textures=True), "FBX 내보내기 실패")
+    with portable_paths(files):
+        check("FINISHED" in bpy.ops.export_scene.fbx(
+            filepath=str(path), object_types={"MESH"}, use_mesh_modifiers=False, bake_anim=False,
+            path_mode="COPY", embed_textures=True), "FBX 내보내기 실패")
+    if files:
+        raw = path.read_bytes()
+        check(all(p.encode("utf-8") not in raw for p in (str(folder), folder.as_posix())),
+              "FBX에 제작 폴더의 절대 경로가 남았습니다. GLB로 배포하거나 Blender 버전을 확인하세요.")
+        del raw
 
     # Check the embedded files before writing any external copies.
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -155,20 +183,28 @@ def export(src, folder):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--glb", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--glb", type=Path, nargs="+", required=True)
+    parser.add_argument("--out", type=Path, nargs="+", required=True)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    src, out = args.glb.resolve(strict=True), args.out.resolve(strict=True)
-    check(bpy.app.background and src.suffix.lower() == ".glb" and out.is_dir(), "Blender 배경 실행과 GLB·출력 폴더가 필요합니다.")
-    for name in ("model.fbx", "model.fbm", "fbx.json"):
-        if (out / name).exists() or (out / name).is_symlink():
-            raise FileExistsError(out / name)
-    with TemporaryDirectory(dir=out) as tmp:
-        stage = Path(tmp)
-        report = export(src, stage)
-        for path in stage.iterdir():
-            path.rename(out / path.name)
-        write(out / "fbx.json", report)
+    sources = [p.resolve(strict=True) for p in args.glb]
+    outputs = [p.resolve(strict=True) for p in args.out]
+    check(len(sources) == len(outputs) == len(set(outputs)), "GLB마다 서로 다른 출력 폴더가 필요합니다.")
+    for src, out in zip(sources, outputs):
+        check(bpy.app.background and src.is_file() and src.suffix.lower() == ".glb" and out.is_dir(),
+              "Blender 배경 실행과 GLB·출력 폴더가 필요합니다.")
+        for name in ("model.fbx", "model.fbm", "fbx.json"):
+            if (out / name).exists() or (out / name).is_symlink():
+                raise FileExistsError(out / name)
+
+    # Each export resets the scene for both imports. Publish only after every level passes.
+    with ExitStack() as stack:
+        stages = [Path(stack.enter_context(TemporaryDirectory(dir=out))) for out in outputs]
+        for src, stage in zip(sources, stages):
+            print(f"FBX  {src}", flush=True)
+            write(stage / "fbx.json", export(src, stage))
+        for stage, out in zip(stages, outputs):
+            for path in stage.iterdir():
+                path.rename(out / path.name)
 
 
 if __name__ == "__main__":

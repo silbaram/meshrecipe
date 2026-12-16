@@ -19,8 +19,8 @@ VIEWS = {"front": [0, -1, 0], "left": [1, 0, 0], "right": [-1, 0, 0], "back": [0
 THRESHOLD = bytes([0] * 128 + [1] * 128)
 
 
-def png(path, alpha_only=False):
-    """Decode the supported PNG subset, including the five row filters."""
+def _png_data(path, alpha_only):
+    """Validate and inflate once, before deciding which channels to reconstruct."""
     if path.stat().st_size > 300 * 1024**2:
         raise ValueError(f"PNG exceeds 300 MiB: {path}")
     data = path.read_bytes()
@@ -56,17 +56,25 @@ def png(path, alpha_only=False):
     raw = decoder.decompress(compressed, stride * h + 1)
     if not decoder.eof or decoder.unused_data or len(raw) != stride * h:
         raise ValueError(f"Invalid PNG data length: {path}")
+    if max(raw[::stride]) > 4:
+        raise ValueError(f"Invalid PNG filter: {path}")
+    return w, h, channels, raw
 
+
+def _unfilter(raw, w, channels, alpha_only=False):
     # PNG filters operate independently per channel. Alpha needs no RGB decoding.
+    stride = 1 + w * channels
     step = 1 if alpha_only else channels
     previous = bytearray(w * step)
     pixels = bytearray()
     for pos in range(0, len(raw), stride):
         kind = raw[pos]
-        if kind > 4:
-            raise ValueError(f"Invalid PNG filter: {path}")
         row = bytearray(raw[pos+channels:pos+stride:channels] if alpha_only else raw[pos+1:pos+stride])
-        if kind:
+        # For an all-zero Paeth residual, left equals upper-left by induction,
+        # so every predictor is the byte above, exactly as for the Up filter.
+        if kind in (2, 4) and row.count(0) == len(row):
+            row = previous
+        elif kind:
             for x, value in enumerate(row):
                 a = row[x-step] if x >= step else 0
                 b = previous[x]
@@ -78,12 +86,21 @@ def png(path, alpha_only=False):
                     prediction = (a + b) // 2
                 else:  # Paeth
                     c = previous[x-step] if x >= step else 0
-                    da, db, dc = abs(b-c), abs(a-c), abs(a+b-2*c)
-                    prediction = a if da <= db and da <= dc else b if db <= dc else c
+                    if a == c:
+                        prediction = b
+                    else:
+                        da, db, dc = abs(b-c), abs(a-c), abs(a+b-2*c)
+                        prediction = a if da <= db and da <= dc else b if db <= dc else c
                 row[x] = (value + prediction) & 255
         pixels.extend(row)
         previous = row
-    return w, h, step, pixels
+    return pixels
+
+
+def png(path, alpha_only=False):
+    """Decode the supported PNG subset, including the five row filters."""
+    w, h, channels, raw = _png_data(path, alpha_only)
+    return w, h, 1 if alpha_only else channels, _unfilter(raw, w, channels, alpha_only)
 
 
 @dataclass
@@ -118,16 +135,20 @@ def legacy_mask(pixels, w, path):
 
 
 def load_mask(path, mode="reference"):
-    w, h, n, pixels = png(path, alpha_only=mode == "alpha")
-    if mode == "alpha":
-        bits = pixels.translate(THRESHOLD)
-    elif mode == "legacy":
-        if n != 3:
-            raise ValueError(f"--legacy-rgb expects RGB review images: {path}")
-        bits = legacy_mask(pixels, w, path)
-    elif n in (2, 4) and min(pixels[n-1::n]) < 255:
-        bits = pixels[n-1::n].translate(THRESHOLD)
-    else:
+    w, h, n, raw = _png_data(path, mode == "alpha")
+    if mode == "legacy" and n != 3:
+        raise ValueError(f"--legacy-rgb expects RGB review images: {path}")
+    bits = None
+    if n in (2, 4):
+        alpha = _unfilter(raw, w, n, alpha_only=True)
+        if mode == "alpha" or alpha.count(255) < len(alpha):
+            bits = alpha.translate(THRESHOLD)
+        del alpha
+    if mode == "legacy":
+        bits = legacy_mask(_unfilter(raw, w, n), w, path)
+    elif bits is None:
+        # Fully opaque references still have to be strictly black and white.
+        pixels = _unfilter(raw, w, n)
         gray = pixels[::n]
         if gray.strip(b"\0\xff") or (n >= 3 and not gray == pixels[1::n] == pixels[2::n]):
             raise ValueError(f"Use white (255) on black (0), or a transparent cutout: {path}")
@@ -150,6 +171,9 @@ def align(reference, base):
     X, Y, R, B = base.box
     scale = max(R-X, B-Y) / max(r-x, b-y)
     dx, dy = (X+R - (x+r)*scale)/2, (Y+B - (y+b)*scale)/2
+    alignment = dict(scale=scale, offset_px=[dx, dy], reference_box=reference.box, base_box=base.box)
+    if scale == 1 and dx == dy == 0 and (reference.w, reference.h) == (base.w, base.h):
+        return reference.pixels.copy(), alignment
     if min(x*scale+dx, y*scale+dy, base.w-r*scale-dx, base.h-b*scale-dy) < -1e-7:
         raise ValueError("Aligned mask would be clipped. Re-render both models with more padding.")
     xs = [math.floor((i+0.5-dx)/scale) for i in range(base.w)]
@@ -164,7 +188,7 @@ def align(reference, base):
             target.extend(bytes(base.w))
     if 1 not in target:
         raise ValueError("Mask vanished at review resolution. Increase review size.")
-    return target, dict(scale=scale, offset_px=[dx, dy], reference_box=reference.box, base_box=base.box)
+    return target, alignment
 
 
 def iou(target, model):

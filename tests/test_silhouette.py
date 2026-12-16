@@ -50,6 +50,32 @@ class SilhouetteTest(unittest.TestCase):
             self.assertEqual((report["base_iou"], report["refined_iou"], report["delta"]), (1, 1, 0))
             self.assertEqual(list(report["views"]), ["front"])
 
+    def test_opaque_cutouts_still_require_binary_grayscale(self):
+        path = self.ref / "front.png"
+        for n, mode in ((2, 4), (4, 6)):
+            rectangle(path, mode=mode, color=(b"\0"*(n-1) + b"\xff", b"\xff"*n))
+            self.assertEqual(s.load_mask(path).pixels.count(1), 16)
+            rectangle(path, mode=mode, color=(b"\0"*(n-1) + b"\xff", b"\xfe" + b"\xff"*(n-1)))
+            with self.assertRaisesRegex(ValueError, "white"):
+                s.load_mask(path)
+
+    def test_filtered_rows_preserve_channels_and_alpha(self):
+        # None, Sub, Up, Average, Paeth, then two exact copies of the previous row.
+        raw = bytes([0, 13, 128, 210, 127, 25, 221,
+                     1, 15, 127, 222, 1, 1, 127,
+                     2, 254, 1, 0, 255, 1, 1,
+                     3, 7, 63, 100, 1, 110, 3,
+                     4, 1, 2, 3, 4, 5, 6,
+                     4, 0, 0, 0, 0, 0, 0,
+                     2, 0, 0, 0, 0, 0, 0])
+        pixels = s._unfilter(raw, 3, 2)
+        self.assertEqual(pixels, bytes([13, 128, 210, 127, 25, 221,
+                                        15, 127, 237, 128, 238, 255,
+                                        13, 128, 237, 127, 239, 0,
+                                        13, 127, 225, 128, 86, 67])
+                         + bytes([14, 129, 228, 133, 91, 73]) * 3)
+        self.assertEqual(s._unfilter(raw, 3, 2, alpha_only=True), pixels[1::2])
+
     def test_no_independent_refit(self):
         rectangle(self.ref / "front.png", (1, 6, 2, 2), mode=0, size=(6, 10))
         rectangle(self.b / "front.png", (5, 4, 4, 4))
