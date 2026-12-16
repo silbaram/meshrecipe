@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 
 import budget
 import batch
+import game
 import assembly
 import catalog
 import part_groups
@@ -473,6 +474,7 @@ def main():
     commands.add_parser("doctor", help="Check Blender and bundled roles without writing files.")
     material_plan.arguments(commands)
     texture.arguments(commands)
+    game.arguments(commands)
     for name, func in (("start", start), ("run", run), ("inspect", None), ("finish", finish),
                        ("optimize", optimize)):
         p = commands.add_parser(name)
@@ -534,6 +536,8 @@ def main():
                                   library=str(library.ROOT), roles=roles),
                              ensure_ascii=False, indent=2))
             return
+        if args.command == "game":
+            return game.run(args, blender_exe, invoke)
         if args.command == "materials":
             return material_plan.run(args, blender_exe, invoke)
         if args.command == "texture":

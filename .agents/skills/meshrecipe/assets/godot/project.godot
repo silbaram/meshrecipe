@@ -1,0 +1,18 @@
+config_version=5
+
+[application]
+config/name="MeshRecipe LOD Lab"
+run/main_scene="res://main.tscn"
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/vsync/vsync_mode=0
+window/energy_saving/keep_screen_on=false
+
+[rendering]
+renderer/rendering_method="forward_plus"
+lights_and_shadows/directional_shadow/size=2048
+
+[debug]
+file_logging/enable_file_logging=false

@@ -43,9 +43,10 @@ def _area_axis(data, count, axis):
     return result.swapaxes(0, axis)
 
 
-def resize(pixels, role, limit, tier=0, *, consume=False):
+def resize(pixels, role, limit, tier=0, *, consume=False, cap=None):
     """Filter encoded RGBA. A caller owning a fresh decode can reuse its storage."""
-    cap = targets.map_limit(role, limit, tier)
+    if cap is None:
+        cap = targets.map_limit(role, limit, tier)
     h, w = pixels.shape[:2]
     if cap is None or max(w, h) <= cap:
         return pixels

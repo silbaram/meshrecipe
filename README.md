@@ -85,6 +85,10 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 모바일 감축 후보가 검사를 통과하지 못하면 원본에서 60% → 55% → 50% 순으로 시도합니다. 숫자로 지정한 상한은 유지합니다. 게임용 GLB는 가동부를 분리하고 고정 부품을 재질별로 묶은 사본도 제공합니다. [고정 메시 병합과 검증](.agents/skills/meshrecipe/references/budget.md#고정-메시-병합)
 
+> $meshrecipe 이 GLB에 자동 LOD를 만들고 Godot에서 100대를 배치해 인스턴싱 전후를 비교해 줘.
+
+[게임용 패키지](.agents/skills/meshrecipe/references/game.md)는 LOD별 텍스처 상한, 피벗, 충돌체와 엔진별 출력을 지원합니다. Godot에서 화면·전환·물리 검사를 통과한 결과만 발행할 수 있습니다. Unity와 Unreal에는 FBX와 설정 참고 자료를 제공합니다.
+
 > $meshrecipe 이 굴착기 편집본에서 운전석 유리 투명도를 유지한 채 GLB만 다시 내보내고 비교해 줘.
 
 기존 `.blend`에서 보이는 메시를 정적 GLB로 새 폴더에 내보냅니다. 리그·스킨·애니메이션·모프·이미지 텍스처·정점 색상을 보존해야 하는 변환은 지원하지 않습니다. 원본과 GLB 내부 값, Blender 재입력 결과의 단색 재질·투명도·면 배정을 대조합니다. 이전 검수 기록에 재질 정보가 없으면 미검증으로 표시합니다. [지원 범위와 재출력](.agents/skills/meshrecipe/references/materials.md)
@@ -111,6 +115,9 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 python -B tests/blender_budget.py
 python -B tests/blender_texture.py
 python -B tests/blender_profiles.py
+python -B tests/blender_game_lod.py
+python -B tests/blender_game_maps.py
+python -B tests/blender_game_fbx.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_materials.py -- runs-test-materials
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_reuse.py -- runs-test-reuse
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_geometry.py -- runs-test-geometry

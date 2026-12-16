@@ -194,9 +194,10 @@ def _write(stream, doc, images, nodes, keep):
         else:
             for row in rows:
                 grouped[row[0]].append(row)
-    _check(len({tuple(attrs) for group in grouped.values() for _, attrs, _ in group}) == 1,
-           "고정 메시 간 UV 구성이 다릅니다.")
-    add_mesh(STATIC, grouped.values())
+    if grouped:
+        _check(len({tuple(attrs) for group in grouped.values() for _, attrs, _ in group}) == 1,
+               "고정 메시 간 UV 구성이 다릅니다.")
+        add_mesh(STATIC, grouped.values())
     out["buffers"] = [dict(byteLength=len(body))]
     body.extend(bytes(-len(body) % 4))
     meta = json.dumps(out, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()

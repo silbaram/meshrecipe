@@ -87,7 +87,7 @@ def inspect(doc):
     return bindings, objects
 
 
-def resize(blob, mime, row, limit, folder):
+def resize(blob, mime, row, limit, folder, *, cap=None):
     png = mime == "image/png"
     check((png and blob.startswith(b"\x89PNG\r\n\x1a\n") and len(blob) >= 33)
           or (mime == "image/jpeg" and blob.startswith(b"\xff\xd8\xff")), "내장 PNG/JPEG 형식 오류")
@@ -107,7 +107,7 @@ def resize(blob, mime, row, limit, folder):
     path.write_bytes(blob)
     pixels, high = pbr_maps._read(path)
     check(list(pixels.shape[1::-1]) == row["before"], "입력 이미지 해상도 불일치")
-    result = pbr_maps.resize(pixels, row["role"], limit, row["tier"], consume=True)
+    result = pbr_maps.resize(pixels, row["role"], limit, row["tier"], consume=True, cap=cap)
     del pixels
     h, w = result.shape[:2]
     row["after"] = [w, h]
@@ -119,7 +119,7 @@ def resize(blob, mime, row, limit, folder):
             image.pixels.foreach_set(result.ravel())
             image.filepath_raw = str(path)
             image.file_format = "JPEG"
-            image.save(quality={1024: 90, 2048: 93, 4096: 96}[limit])
+            image.save(quality={2048: 93, 4096: 96}.get(limit, 90))
         finally:
             bpy.data.images.remove(image)
     return path.read_bytes()
