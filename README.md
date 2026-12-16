@@ -69,6 +69,8 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 - 새 설치의 기본 작업 폴더는 `~/.meshrecipe/runs`이고 모델은 `~/.meshrecipe/library`에 등록됩니다. `MESHRECIPE_HOME`으로 두 폴더의 상위 경로를 바꿀 수 있습니다.
 - 기존 프로젝트의 루트에서 실행하면 `library/index.html`과 버전 명세가 있는 기존 라이브러리를 계속 사용합니다. 환경 변수와 명시한 작업 경로가 우선합니다. 이전 버전의 데이터 폴더와 환경 변수도 인식합니다.
 - 제작 후 `final/`에서 편집본, GLB, 비교 화면과 검수 기록을 확인합니다. 모델과 제작 코드는 사용자 환경에 저장되며 외부에 자동 업로드되지 않습니다.
+- 보강 담당은 [초안 일괄 조회](.agents/skills/meshrecipe/references/run.md#제작)로 검증된 자료를 함께 받고, 부족한 정보만 부품별로 조회합니다. 재보강은 독립 검수에서 수정할 부분을 확인한 경우에 진행합니다.
+- 정밀 모델의 홈 깊이와 조립 간격, 곡면이 꺾이는 정도는 [근접 검수](.agents/skills/meshrecipe/references/hard_surface.md#근접-검수)로 비교할 수 있습니다. 같은 위치에서 후보별 GLB를 다시 측정합니다.
 - BATHYS-07과 PORT-12의 제작 코드 및 미리보기는 [MeshRecipe Models](https://github.com/silbaram/meshrecipe-models)에서 제공합니다. 스킬 설치만으로 예제 모델이 등록되지는 않습니다.
 
 [사용법과 작업 순서](사용법.md) · [모델 재사용](.agents/skills/meshrecipe/references/library.md) · [실행과 복구](.agents/skills/meshrecipe/references/run.md)
@@ -89,7 +91,7 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 > $meshrecipe 이 GLB에 자동 LOD를 만들고 Godot에서 100대를 배치해 인스턴싱 전후를 비교해 줘.
 
-[게임용 패키지](.agents/skills/meshrecipe/references/game.md)는 LOD별 텍스처 상한, 피벗, 충돌체와 엔진별 출력을 지원합니다. Godot에서 화면·전환·물리 검사를 통과한 결과만 발행할 수 있습니다. Unity와 Unreal에는 FBX와 설정 참고 자료를 제공합니다.
+[게임용 패키지](.agents/skills/meshrecipe/references/game.md)는 LOD별 텍스처 상한, 피벗, 충돌체와 엔진별 출력을 지원합니다. `--verify-godot`을 지정하면 화면·전환 검사와 가동부 또는 충돌체가 포함된 경우의 물리 검사까지 통과해야 결과 폴더가 생성됩니다. Unity와 Unreal에는 FBX와 설정 참고 자료를 제공합니다.
 
 > $meshrecipe 이 굴착기 편집본에서 운전석 유리 투명도를 유지한 채 GLB만 다시 내보내고 비교해 줘.
 
@@ -123,6 +125,7 @@ python -B tests/blender_game_fbx.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_materials.py -- runs-test-materials
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_reuse.py -- runs-test-reuse
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_geometry.py -- runs-test-geometry
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_surface.py
 ```
 
 ### 자동 선택 시험

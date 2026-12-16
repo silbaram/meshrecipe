@@ -164,7 +164,7 @@ def framing(args, source):
     return frame, risks
 
 
-def render(scene, frame, out, imported=False, alpha=False):
+def render(scene, frame, out, imported=False, alpha=False, *, views=None):
     scene.render.engine = "BLENDER_WORKBENCH"
     scene.render.resolution_x = scene.render.resolution_y = frame["size"]
     scene.render.resolution_percentage = 100
@@ -186,15 +186,22 @@ def render(scene, frame, out, imported=False, alpha=False):
     scene.display.matcap_ssao_distance = scale * 0.024
     cam = bpy.data.cameras.new("Review")
     cam.type, cam.ortho_scale = "ORTHO", scale
-    cam.clip_start, cam.clip_end = scale * 0.01, scale * 10
+    distance = scale * 4
+    if views is not None:
+        # A narrow detail frame may be smaller than an occluding part.
+        center = Vector(frame["center"])
+        radius = max((obj.matrix_world @ Vector(p) - center).length
+                     for obj in scene.objects if obj.type == "MESH" for p in obj.bound_box)
+        distance = max(distance, radius + scale)
+    cam.clip_start, cam.clip_end = scale * 0.01, distance * 2.5
     camera = bpy.data.objects.new("Review", cam)
     scene.collection.objects.link(camera)
     scene.camera = camera
     camera.rotation_mode = "QUATERNION"
-    for name, direction in VIEWS.items():
+    for name, direction in (VIEWS if views is None else views).items():
         if imported and name != "angle":
             continue
-        camera.location = Vector(frame["center"]) + Vector(direction).normalized() * scale * 4
+        camera.location = Vector(frame["center"]) + Vector(direction).normalized() * distance
         camera.rotation_quaternion = rotation(direction)
         scene.render.filepath = str(out / ("roundtrip.png" if imported else name + ".png"))
         if "FINISHED" not in bpy.ops.render.render(write_still=True):

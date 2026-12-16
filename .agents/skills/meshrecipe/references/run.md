@@ -34,6 +34,8 @@ python -B $runner start --job $job --reference $art --route simple --reason '반
 
 `inspect`에서 면별 변화와 기준점 오차를 확인한다. `final/report.md`와 `silhouette.json`에는 점별 결과가 남는다. 오차 변화가 양수면 그 점은 더 멀어졌다. 원화끼리 비율이 다르면 악화한 시점과 채택 근거를 기록한다. 서로 다른 해상도의 마스크는 픽셀 오차의 크기가 다르므로 평균만으로 채택하지 않는다.
 
+이전 채택본을 재현할 때는 GLB 해시와 동일한 `frame.json`으로 렌더한 마스크도 직접 비교한다. 보강으로 외곽 크기가 달라지면 초안 기준 자동 정렬이 이전 채택본의 마스크까지 이동하거나 축소할 수 있다. 이때 `silhouette.json`의 `alignment`와 직접 비교한 결과를 함께 남긴다. 재현 여부와 원화 일치도는 따로 기록한다.
+
 용도나 예산이 있으면 [예산 옵션](budget.md)을 참고한다. `run`은 형상 예산이 있을 때만 `budget.json`을 기록한다.
 
 ## 외부 모델의 부분 수정
@@ -48,14 +50,25 @@ B 검사는 `--frame <A 검수 폴더>/frame.json --baseline <A.blend> --locks <
 
 ```powershell
 python -B $runner run --job $job --stage base --executed-as low --size 960
+python -B $runner inspect --job $job --brief
+# 자료에 없는 부품 정보가 필요할 때만 실행
+python -B $runner inspect --job $job --stage base --mesh "Lever" --mesh "Backing"
 python -B $runner run --job $job --stage refined --executed-as medium
-python -B $runner inspect --job $job
+python -B $runner inspect --job $job --compact
 ```
 
+보강 담당이 `inspect --brief`를 한 번 실행하거나 코디네이터가 그 결과를 전달한다. 역할·제작 규약, 작업 사양, 분석, 검증된 인계서와 초안 검사가 한 JSON에 들어 있다. `images`의 원화와 여섯 화면, 지정한 근접 화면을 직접 연다. 분석이 비었으면 보완한다. 초안 코드와 작업 기록은 참고 자료로 다룬다. 32 KiB를 넘는 코드는 `source.path`에서 필요한 부분만 확인한다. 출력이 잘리면 저장한 JSON에서 빠진 항목만 읽는다.
+
+- 결함·접합·기준점 부품의 경계는 `review.bounds_m`에 미터 단위로 들어 있다. `--mesh`를 반복해 추가할 수 있다. 지면이 명확할 때만 `--ground-z 0`처럼 높이(m)를 지정하면 1 mm 넘게 내려간 부품도 포함한다. 근접 검사를 했다면 같은 명령에 `--surface "$job/details-01"`로 해당 출력 폴더를 지정한다.
+- 이름이 필요하면 `inspect --stage base`의 `mesh_names`를 본다. `--stage`와 `--mesh`를 함께 쓰면 원본·재입력 수치와 재질, 잠금 여부를 얻는다. 재보강은 기존 수정 코드와 검수 지적을 이어받아 `--stage refined`에서 해당 부품을 확인한다. 최초 초안에 적용할 변경을 `retry/refine.py`에 모은다.
+- 일괄 조회와 단계 요약으로 채택할 수 없다. 독립 검수용 `inspect --compact`는 기본 출력과 내용이 같고 공백만 줄인다.
+
 - 정밀 경로에서 추론 수준은 `high`, `xhigh` 순이다. `<단계>/result.json`의 `run`이 검증된 폴더다. 보강 코드는 검증된 최초 초안의 임시 사본을 `--base`로 받는다. 이 파일에 저장하면 실행이 중단되므로 `--out`에 새 파일을 쓴다. 렌더는 초안의 `review/frame.json`을 재사용한다. 중요 형상이 잘리면 새 작업에서 초안부터 `--padding 1.35` 등으로 조정한다.
-- 잠금 대상이 있으면 해당 `run` 명령에 `--locks "$job\locks.json"`을 추가한다. 원형의 `manifest.json` 또는 검증된 초안의 `review/audit.json`에서 확인한 정확한 이름으로 `["Helmet.Core","Ear.Shell.L"]` 같은 JSON 배열을 만들거나 `--lock 이름`을 반복한다. 지정한 대상이 없거나 편집 메시, 월드 변환, 평가된 형상, 표시 상태·단색 재질 등이 바뀌면 검증을 중단한다. 원본부터 보존하려면 `--reuse ID`로 모델·부품을 복사하고 첫 `run --stage base`에 잠금을 지정한다. 신규 작성과 `--from-code`의 잠금은 보강 단계부터 가능하다. 이후 단계는 기존 잠금을 이어받는다.
+- 잠금 대상이 있으면 해당 `run` 명령에 `--locks "$job\locks.json"`을 추가한다. 원형의 `manifest.json` 또는 초안 요약의 `mesh_names`에서 확인한 정확한 이름으로 `["Helmet.Core","Ear.Shell.L"]` 같은 JSON 배열을 만들거나 `--lock 이름`을 반복한다. 지정한 대상이 없거나 편집 메시, 월드 변환, 평가된 형상, 표시 상태·단색 재질 등이 바뀌면 검증을 중단한다. 원본부터 보존하려면 `--reuse ID`로 모델·부품을 복사하고 첫 `run --stage base`에 잠금을 지정한다. 신규 작성과 `--from-code`의 잠금은 보강 단계부터 가능하다. 이후 단계는 기존 잠금을 이어받는다.
 - `--contacts 파일`로 `[{"a":"판 이름","b":"받침 이름","tolerance":0.002}]` 같은 JSON 배열을 전달한다. 허용값과 `gap_estimate`는 편집본의 월드 단위다. `meters_per_unit`이 0.001이면 1단위가 1mm다. 재입력한 GLB에서 지정한 쌍의 표면 교차와 정점에서 상대 표면까지의 최소 간격을 조사한다. `near` 외에는 검토 경고다. 관통 깊이나 기계 동작을 증명하지 않는다.
 - Blender는 .blend를 다시 열어 보이는 메시를 평가한다. 뷰포트와 렌더 수정자의 표시와 세분화 단계 불일치, 잘림, 재입력 후 부품명·경계·삼각형 수·월드 공간 삼각형 좌표와 면 방향 불일치는 차단한다. 삼각형 순서와 UV·노멀 경계의 정점 분리는 허용한다. 단색 재질과 알파는 [재질 검사](materials.md)에서 원본·GLB·재입력 결과와 면 배정을 별도로 확인한다. 셰이딩과 피벗까지 동일하다고 해석하지 않는다.
+
+외곽에서 보이지 않는 깊이와 조립 상태는 [근접 검수](hard_surface.md#근접-검수)의 `surface` 명령으로 비교한다. 결과를 전달할 때는 별도 출력 폴더의 보고서와 검사 좌표를 함께 제공한다.
 
 ## 독립 검수와 채택
 

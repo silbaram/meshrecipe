@@ -23,6 +23,7 @@ import library
 import quality_gate
 import material_check
 import silhouette
+import surface
 from records import (REFERENCE_VIEWS, ROUTES, SCRIPTS, SKILL, STAGES, checked_audit, checked_spec,
                      copy, data_home, digest, file_in, read, result, write)
 
@@ -484,6 +485,7 @@ def main():
     material_plan.arguments(commands)
     texture.arguments(commands)
     game.arguments(commands)
+    surface.arguments(commands)
     for name, func in (("start", start), ("run", run), ("inspect", None), ("finish", finish),
                        ("optimize", optimize)):
         p = commands.add_parser(name)
@@ -531,6 +533,14 @@ def main():
             p.add_argument("--lock", action="append", default=[])
             for key in ("locks", "contacts"):
                 p.add_argument("--" + key, type=Path)
+        elif name == "inspect":
+            p.add_argument("--compact", action="store_true", help="검수 JSON 공백 축소")
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument("--stage", choices=STAGES, help="보강용 단계 요약 (채택 시에는 생략)")
+            mode.add_argument("--brief", action="store_true", help="보강용 초안 자료를 한 번에 조회")
+            p.add_argument("--ground-z", type=float, help="--brief에서 명시적으로 지정한 지면 높이(m)")
+            p.add_argument("--surface", type=Path, help="--brief에 포함할 surface 출력 폴더")
+            p.add_argument("--mesh", action="append", default=[], help="해당 단계의 정확한 메시 이름, 반복 가능")
         elif name == "finish":
             p.add_argument("--choose", choices=[*STAGES,"auto"], default="auto")
             for key in ("why", "visual", "limits", "accept-warning"):
@@ -548,6 +558,8 @@ def main():
             return
         if args.command == "game":
             return game.run(args, blender_exe, invoke)
+        if args.command == "surface":
+            return surface.run(args, blender_exe, invoke)
         if args.command == "materials":
             return material_plan.run(args, blender_exe, invoke)
         if args.command == "texture":
@@ -559,9 +571,22 @@ def main():
         if args.action:
             args.action(args)
         else:
+            if args.brief:
+                from handoff import brief
+                print(brief(args.job, args.mesh, args.ground_z, args.surface))
+                return
+            if args.surface is not None or args.ground_z is not None:
+                parser.error("--surface와 --ground-z에는 --brief가 필요합니다.")
             checked_spec(args.job)
-            print(json.dumps(quality_gate.evidence(args.job, *quality_gate.collect(args.job)),
-                             ensure_ascii=False, indent=2))
+            if args.mesh and not args.stage:
+                parser.error("--mesh에는 --stage 또는 --brief가 필요합니다.")
+            if args.stage:
+                report = quality_gate.stage_review(args.job, args.stage, args.mesh)
+            else:
+                report = quality_gate.evidence(args.job, *quality_gate.collect(args.job))
+            compact = args.compact or args.stage is not None
+            print(json.dumps(report, ensure_ascii=False, separators=(",", ":") if compact else None,
+                             indent=None if compact else 2))
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as err:
         parser.error(str(err))
 

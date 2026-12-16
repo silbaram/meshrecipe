@@ -22,6 +22,66 @@ def collect(job):
     return valid, skipped
 
 
+def stage_review(job, stage, requested=()):
+    """Read a verified modeling handoff. Selection still requires full evidence()."""
+    return stage_summary(stage, result(job, stage), requested)
+
+
+def stage_summary(stage, verified, requested=()):
+    path, label, audit = verified
+    source, rt = audit["source"], audit["roundtrip"]
+    imported = rt.get("imported", {})
+    materials = audit.get("materials") or {}
+    rows = {m["name"]: m for m in source["meshes"]}
+    report = dict(stage=stage, directory=str(path), label=label,
+                  meters_per_unit=audit.get("meters_per_unit"), warnings=audit["warnings"])
+    if requested:
+        missing = sorted(set(requested) - rows.keys())
+        if missing:
+            raise ValueError(f"정확한 메시 이름을 확인하세요  {missing}")
+        other = {m["name"]: m for m in imported.get("meshes", [])}
+        paint = materials.get("source", {})
+        bindings = paint.get("bindings", {})
+        locked = set((audit.get("locks") or {}).get("names", []))
+        report["meshes"] = {
+            name: dict(source=rows[name], imported=other.get(name), locked=name in locked,
+                       materials=bindings.get(name)) for name in requested}
+        used = {key for name in requested for key in bindings.get(name, {}) if key}
+        report["material_values"] = {key: paint["values"][key] for key in sorted(used)}
+        return report
+
+    # Use source topology for defects. GLB can legitimately split vertices at seams.
+    defects = ("boundary_edges", "non_manifold_edges", "degenerate_triangles")
+    report.update(
+        source={k: v for k, v in source.items() if k != "meshes"},
+        frame=audit.get("frame"),
+        issues={name: {k: row[k] for k in defects if row.get(k)}
+                for name, row in rows.items() if any(row.get(k) for k in defects)},
+        roundtrip={k: v for k, v in rt.items() if k != "imported"},
+        imported={k: v for k, v in imported.items() if k != "meshes"},
+        clipping_risk=audit["clipping_risk"], locks=audit.get("locks"),
+        contacts=audit.get("contacts", []), materials=material_check.summary(audit),
+        transparent_materials=materials.get("transparent_materials"))
+    if (path / "silhouette.json").exists():
+        report["silhouette"] = _silhouette_summary(path)
+    report["mesh_names"] = list(rows)
+    return report
+
+
+def _silhouette_summary(path):
+    scores = read(path / "silhouette.json")
+    summary = {k: scores[k] for k in ("base_iou", "refined_iou", "delta", "warnings")}
+    summary["views"] = {view: {k: r[k] for k in ("base_iou", "refined_iou", "delta")}
+                        for view, r in scores.get("views", {}).items()}
+    if "landmarks" in scores:
+        anchors = scores["landmarks"]
+        metrics = {k: v for k, v in anchors.items() if k != "points"}
+        metrics["regressions"] = sum(p["delta_px"] > 0 for p in anchors["points"])
+        metrics["worst"] = max(anchors["points"], key=lambda p: p["refined_error_px"])
+        summary["landmarks"] = metrics
+    return summary
+
+
 def evidence(job, valid, skipped):
     payload = {s: digest(job / s / "result.json") for s in valid}
     payload["spec"] = digest(job / "job.json")
@@ -37,17 +97,7 @@ def evidence(job, valid, skipped):
                    non_manifold=source["non_manifold_edges"], locks=audit.get("locks"),
                    contacts=audit.get("contacts", []), geometry_checked=rt.get("geometry_checked_parts"))
         if (path / "silhouette.json").exists():
-            scores = read(path / "silhouette.json")
-            summary_iou = {k: scores[k] for k in ("base_iou", "refined_iou", "delta", "warnings")}
-            summary_iou["views"] = {view: {k: r[k] for k in ("base_iou", "refined_iou", "delta")}
-                                    for view, r in scores.get("views", {}).items()}
-            if "landmarks" in scores:
-                anchors = scores["landmarks"]
-                metrics = {k: v for k, v in anchors.items() if k != "points"}
-                metrics["regressions"] = sum(p["delta_px"] > 0 for p in anchors["points"])
-                metrics["worst"] = max(anchors["points"], key=lambda p: p["refined_error_px"])
-                summary_iou["landmarks"] = metrics
-            row["silhouette"] = summary_iou
+            row["silhouette"] = _silhouette_summary(path)
         summary[s] = row
     return dict(evidence=fingerprint, candidates=summary, excluded=skipped)
 

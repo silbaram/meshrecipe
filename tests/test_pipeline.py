@@ -2,6 +2,7 @@
 from pathlib import Path
 from contextlib import redirect_stdout
 import io
+import json
 from types import SimpleNamespace
 import sys
 import tempfile
@@ -65,6 +66,167 @@ class PipelineTest(unittest.TestCase):
                       views=list(VIEWS), why="a", visual="b", limits="c")
         record.update(changes)
         write(self.path/"assessment.json", record, replace=True)
+
+    def inspect(self, *flags):
+        output = io.StringIO()
+        args = ["job", "inspect", "--job", str(self.path), *flags]
+        with patch.object(sys, "argv", args), redirect_stdout(output):
+            job.main()
+        return output.getvalue()
+
+    def test_compact_inspect_is_lossless_even_with_exclusions(self):
+        self.put(self.refined / "review/angle.png", "changed")
+        normal, compact = self.inspect(), self.inspect("--compact")
+        self.assertEqual(json.loads(compact), json.loads(normal))
+        self.assertEqual(json.loads(compact), gate.evidence(self.path, *gate.collect(self.path)))
+        self.assertIn("refined", json.loads(compact)["excluded"])
+        self.assertLess(len(compact), len(normal))
+
+    def refresh_base(self, *files):
+        receipt = self.base.parent / "result.json"
+        info = read(receipt)
+        for key in files:
+            info["hashes"][key] = digest(self.base / key)
+        write(receipt, info, replace=True)
+
+    def test_brief_reads_versioned_files_not_working_copy(self):
+        self.put(self.base.parent / "base.py", "different")
+        self.put(self.path / "analysis.md", "검토")
+        self.spec.update(optimization={"texture_limit": 2048}, tri_budget=10000, reuse={"mode": "parts"})
+        self.spec["references"]["side.jpg"] = self.put(self.path / "side.jpg")
+        write(self.path / "job.json", self.spec, replace=True)
+        before = self.inspect("--compact")
+        brief = json.loads(self.inspect("--brief"))
+        self.assertEqual(brief["source"]["text"], "base/base.py")
+        self.assertEqual(brief["analysis"], "검토")
+        self.assertEqual(brief["handoff"], "base/handoff.md")
+        self.assertEqual(brief["role"], "precision_xhigh")
+        self.assertEqual(brief["spec"]["optimization"], self.spec["optimization"])
+        self.assertEqual(brief["spec"]["reuse"], self.spec["reuse"])
+        self.assertEqual(brief["spec"]["tri_budget"], 10000)
+        self.assertEqual(len(brief["images"]), len(VIEWS) + 2)
+        self.assertTrue(all(Path(p).is_file() for p in brief["images"]))
+        self.assertNotIn("evidence", brief)
+        self.assertNotIn("mesh_names", brief["review"])
+        self.assertNotIn("below_ground", brief["review"])
+        self.assertEqual(self.inspect("--compact"), before)
+
+    def test_brief_long_script_and_missing_analysis_are_explicit(self):
+        self.put(self.base / "base.py", "x" * 33000)
+        self.refresh_base("base.py")
+        self.spec["route"] = "simple"
+        write(self.path / "job.json", self.spec, replace=True)
+        brief = json.loads(self.inspect("--brief"))
+        self.assertNotIn("text", brief["source"])
+        self.assertEqual(Path(brief["source"]["path"]), self.base / "base.py")
+        self.assertEqual(brief["role"], "prop_medium")
+        self.assertIsNone(brief["analysis"])
+
+    def test_brief_selects_defects_contacts_ground_landmarks_and_extra(self):
+        names = ("Panel", "Seal", "Latch", "Wheel", "Anchor", "Manual", "Skip")
+        audit = read(self.base / "review/audit.json")
+        rows = [dict(name=n, bounds=dict(min=[0, 0, -.002 if n == "Wheel" else -.0010000000474974513],
+                                         max=[1, 1, 1])) for n in names]
+        rows[0]["degenerate_triangles"] = 1
+        audit["source"].update(objects=len(rows), meshes=rows, degenerate_triangles=1)
+        pair = dict(a="Seal", b="Latch", tolerance=.002)
+        audit.update(contacts=[dict(pair, status="near")], meters_per_unit=.001,
+                     locks=dict(names=["Skip"], checked=1, passed=True))
+        write(self.base / "contacts.json", [pair])
+        write(self.base / "locks.json", ["Skip"])
+        write(self.base / "review/audit.json", audit, replace=True)
+        self.refresh_base("review/audit.json", "contacts.json", "locks.json")
+        mask, marks = "masks/front.png", "masks/landmarks.json"
+        points = dict(front=[dict(name="Hook", nodes=["Anchor"], point=[3, 7])])
+        self.spec["inputs"] = {mask: self.put(self.path / mask),
+                               marks: self.put(self.path / marks, json.dumps(points))}
+        write(self.path / "job.json", self.spec, replace=True)
+        review = json.loads(self.inspect("--brief", "--ground-z", "0", "--mesh", "Manual"))["review"]
+        self.assertEqual(set(review["bounds_m"]), set(names) - {"Skip"})
+        self.assertEqual(review["landmarks"], points)
+        self.assertEqual(review["locks"], audit["locks"])
+        self.assertEqual(review["below_ground"]["names"], ["Wheel"])
+        self.assertEqual(review["meters_per_unit"], .001)
+
+    def test_brief_rejects_invalid_modes_names_and_damaged_receipts(self):
+        for flags in [("--ground-z", "0"), ("--surface", "."), ("--brief", "--mesh", "Typo"),
+                      ("--brief", "--ground-z", "nan"), ("--brief", "--stage", "base")]:
+            with self.subTest(flags=flags), self.assertRaises(SystemExit), patch.object(sys, "stderr", io.StringIO()):
+                self.inspect(*flags)
+        self.put(self.base / "base.py", "changed")
+        with self.assertRaises(SystemExit), patch.object(sys, "stderr", io.StringIO()):
+            self.inspect("--brief")
+
+    def test_brief_uses_only_receipted_budget(self):
+        write(self.base / "budget.json", {"protected": 42})
+        self.assertNotIn("budget", json.loads(self.inspect("--brief"))["review"])
+        self.refresh_base("budget.json")
+        self.assertEqual(json.loads(self.inspect("--brief"))["review"]["budget"]["protected"], 42)
+
+    def test_brief_keeps_unresolved_probes_and_rejects_stale_surface(self):
+        from test_surface import plan
+        root = self.root / "details"
+        (root / "base").mkdir(parents=True)
+        checks = plan()
+        write(root / "checks.json", checks)
+        rows = [dict(name=r["name"], kind=r["kind"], status="unresolved", values=[], note="누락")
+                for r in checks["checks"]]
+        valid = dict(rows=rows, objects=1, glb_sha256=digest(self.base / "review/model.glb"),
+                     checks_sha256=digest(root / "checks.json"))
+        image = root / "base/01.png"
+        hashes = {"01.png": self.put(image)}
+        flags = ("--brief", "--surface", str(root))
+        for problem in ("none", "other", "missing", "changed"):
+            sample = dict(valid)
+            if problem == "other":
+                sample["glb_sha256"] = "0"*64
+            if problem == "missing":
+                sample["rows"] = []
+            if problem == "changed":
+                self.put(image, "changed")
+            write(root / "base/measurements.json", sample, replace=True)
+            write(root / "surface.json", dict(base=dict(sample, images=hashes)), replace=True)
+            if problem == "none":
+                brief = json.loads(self.inspect(*flags))
+                self.assertEqual(brief["review"]["surface"]["rows"], rows)
+                self.assertIn("seal", brief["review"]["surface"]["missing"])
+                self.assertIn(str(image), brief["images"])
+            else:
+                with self.subTest(problem=problem), self.assertRaises(SystemExit), patch.object(sys, "stderr", io.StringIO()):
+                    self.inspect(*flags)
+
+    def test_stage_review_keeps_defects_and_never_replaces_verdict(self):
+        file = self.base / "review/audit.json"
+        audit = read(file)
+        audit["warnings"] = ["Review rim"]
+        audit["source"]["meshes"][0].update(boundary_edges=4, non_manifold_edges=4)
+        audit["source"].update(boundary_edges=4, non_manifold_edges=4)
+        audit["roundtrip"]["imported"] = dict(meshes=[dict(name="Panel", boundary_edges=8)])
+        write(file, audit, replace=True)
+        receipt = self.path / "base/result.json"
+        info = read(receipt)
+        info["hashes"]["review/audit.json"] = digest(file)
+        write(receipt, info, replace=True)
+        summary = json.loads(self.inspect("--stage", "base"))
+        self.assertEqual(summary["issues"]["Panel"], dict(boundary_edges=4, non_manifold_edges=4))
+        self.assertEqual(summary["warnings"], audit["warnings"])
+        self.assertNotIn("meshes", summary["source"])
+        self.assertNotIn("evidence", summary)
+        selected = json.loads(self.inspect("--stage", "base", "--mesh", "Panel"))
+        self.assertEqual(selected["meshes"]["Panel"]["source"], audit["source"]["meshes"][0])
+        self.assertEqual(selected["meshes"]["Panel"]["imported"]["boundary_edges"], 8)
+        self.assertEqual(summary["materials"], "미검증")
+
+    def test_stage_lookup_rejects_unknown_names_and_changed_inputs(self):
+        for flags in (("--mesh", "Panel"), ("--stage", "base", "--mesh", "Panel", "--mesh", "Typo")):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit), patch.object(sys, "stderr", io.StringIO()):
+                self.inspect(*flags)
+        self.put(self.refined / "review/audit.json", "{}")
+        with self.assertRaises(SystemExit), patch.object(sys, "stderr", io.StringIO()):
+            self.inspect("--stage", "refined")
+        self.put(self.path / "art.png", "changed")
+        with self.assertRaises(SystemExit), patch.object(sys, "stderr", io.StringIO()):
+            self.inspect("--stage", "base", "--mesh", "Panel")
 
     def test_rejects_invalid_view_confirmation_and_route(self):
         for invalid in [dict(views=dict.fromkeys(VIEWS,False)), dict(views=list(VIEWS)[:-1]),
