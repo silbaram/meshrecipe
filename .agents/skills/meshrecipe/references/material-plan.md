@@ -39,9 +39,14 @@ python -B "$s/job.py" materials --job "$job"
 
 ## 수신 폴더 만들기
 
+프로젝트에서 AGY 등과 프롬프트를 공유할 때는 현재 모델링 프로젝트의 `textures/<모델명>-<버전>`을 사용한다. 아래 예시는 프로젝트 루트에서 실행하며 실제 모델과 버전으로 바꾼다. 사용자가 지정한 경로가 있으면 우선한다. 공유하지 않는 작업은 `$pack = "$work/pack"`으로 설정한다. 새 요청은 아직 없는 경로를 선택한다. 기존 요청을 이어갈 때는 같은 폴더를 `$pack`으로 지정하고 바로 ‘받은 이미지 적용’으로 넘어간다.
+
 ```powershell
-python -B "$s/job.py" materials --job "$job" --provider nano-banana --brief "$work/brief.json" --size 2048 --out "$work/pack"
+$pack = Join-Path (Get-Location) "textures/VEGA-06-v001"
+python -B "$s/job.py" materials --job "$job" --provider nano-banana --brief "$work/brief.json" --size 2048 --out "$pack"
 ```
+
+공유할 때는 `prompts.txt`의 경로와 “각 영문 프롬프트로 기본색 타일을 한 장씩 생성하고 지정된 이름 그대로 옆의 `incoming/`에 저장해 줘. 기존 이미지는 건너뛰어 줘.”라는 요청을 함께 전달한다. 이미지가 이미 해당 위치에 있으면 그 자리에서 검수한다. 같은 번호가 여러 버전에 있을 때는 모델과 버전을 확인한다.
 
 - 웹용 `prompts.html`은 세 가지 웹 도구의 문구를 전환·복사한다. `prompts.txt`에는 선택한 방식만 담긴다. 두 파일의 링크와 필요한 이미지 수를 전달한다. `materials --size`는 생성 요청 크기(1024, 2048, 4096)다. 생략하면 용도의 기본색 상한 또는 2048을 쓴다. 출력 맵의 상한은 `--texture-limit`으로 지정한다. 생성 서비스의 실제 해상도와 무경계 반복 여부는 별도 확인한다.
 - `local`과 `free-pbr`은 대신 `files.txt`를 만든다. 재질당 한 채널 이상, 예를 들어 `01-roughness.png`와 `01-normal.png`를 받는다. 이 명령이 자료를 다운로드하지는 않는다.
@@ -49,10 +54,10 @@ python -B "$s/job.py" materials --job "$job" --provider nano-banana --brief "$wo
 
 ## 받은 이미지 적용
 
-첨부 파일은 대응하는 번호로 `pack/incoming/`에 복사한다. 원본은 유지한다. 웹 방식은 재질마다 `01-base_color.png`처럼 기본색 한 장만 받는다. PNG와 JPEG를 지원한다. 파일명으로 구분되지 않을 때는 대응 관계만 확인한다. 받은 이미지에서 조명·워터마크·재질 모음판이 보이면 교체를 요청한다. 다른 채널까지 제공한 경우에는 [개별 맵 지정](texture.md)으로 적용한다.
+채팅에 첨부된 파일은 대응하는 번호로 `$pack/incoming/`에 복사한다. 원본은 유지한다. 웹 방식은 재질마다 `01-base_color.png`처럼 기본색 한 장만 받는다. PNG와 JPEG를 지원한다. 파일명으로 구분되지 않을 때는 대응 관계만 확인한다. 받은 이미지에서 조명·워터마크·재질 모음판이 보이면 교체를 요청한다. 다른 채널까지 제공한 경우에는 [개별 맵 지정](texture.md)으로 적용한다.
 
 ```powershell
-python -B "$s/job.py" texture --job "$job" --pack "$work/pack" --out "$work/textured"
+python -B "$s/job.py" texture --job "$job" --pack "$pack" --out "$work/textured"
 ```
 
 원본 해시나 계획이 달라지거나 누락·중복·알 수 없는 맵이 있으면 중단한다. 기본색만 바꾸면 기존 금속성·거칠기·알파를 유지한다. [UV와 재질 검증](texture.md)에 따라 GLB 재입력, 각 재질의 색·반복 경계와 무늬 크기, 사선 비교를 확인한다. 적용한 모델과 이미지 출처, 검증한 내용과 남은 한계를 함께 전달한다.
