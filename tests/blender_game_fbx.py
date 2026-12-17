@@ -71,6 +71,8 @@ else:
     invoke(exe, negative, [], root, root / "reversed.log")
     assert {t["role"] for t in report["textures"]} == {"base_color", "metallic_roughness", "normal"}
     raw = (out / "model.fbx").read_bytes()
+    assert report["smoothing"] == "FACE" and b"LayerElementSmoothing" in raw
+    assert report["export_tangents"] is False and report["tangent_check"] == "requires_one_uv"
     assert all(p.encode("utf-8") not in raw for p in (str(root), root.as_posix()))
     for row in report["textures"]:
         if row["embedded"]:
@@ -102,7 +104,18 @@ else:
     else:
         raise AssertionError("Broken second level should fail the batch")
     plain.write_bytes(encode(*fixture()))
+    # An ordinary single-UV mesh must also take the positive tangent path.
+    one_uv = root / "single.glb"
+    for mesh in doc["meshes"]:
+        for primitive in mesh["primitives"]:
+            primitive["attributes"].pop("TEXCOORD_1")
+    one_uv.write_bytes(encode(doc, data))
+    single = root / "single"
+    single.mkdir()
+    batch = ["--glb", source, plain, one_uv, "--out", *dirs, single]
     invoke(exe, worker, batch, root, root / "batch.log")
+    assert read(single / "fbx.json")["export_tangents"] is True
+    assert b"LayerElementTangent" in (single / "model.fbx").read_bytes()
     for folder, src in zip(dirs, (source, plain)):
         receipt = read(folder / "fbx.json")
         assert receipt["passed"] and receipt["source_sha256"] == digest(src)

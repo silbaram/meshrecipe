@@ -13,6 +13,7 @@ var center: Vector3
 var radius: float
 var focus: Vector3
 var mode := 3
+var automatic := true
 var distance := 2.85
 var benchmark := false
 var output: String
@@ -93,6 +94,8 @@ func studio():
         hud.add_theme_constant_override("outline_size", 6)
 
 func arrange(n: int, choice: int) -> bool:
+    if automatic and not benchmark:
+        choice = MODES.find(Fleet.choose_mode(config, n))
     var cols: int = {1:1, 10:5, 50:10, 100:10}[n]
     var rows := int(n / cols)
     var tilt := 0.34 if n == 1 else 0.57
@@ -145,12 +148,17 @@ func _input(event):
         return
     if event is InputEventKey and event.pressed and not event.echo:
         if event.keycode >= KEY_1 and event.keycode <= KEY_4:
+            automatic = false
             if not arrange(1, event.keycode-KEY_1):
                 get_tree().quit(1)
         elif event.keycode >= KEY_F1 and event.keycode <= KEY_F4:
             fleet.preview_level(event.keycode - KEY_F1)
         elif event.keycode == KEY_A:
             fleet.preview_level(-1)
+        elif event.keycode == KEY_0:
+            automatic = true
+            if not arrange(1 if fleet.stats().counts.max() == 1 else 100, mode):
+                get_tree().quit(1)
         elif event.keycode == KEY_P:
             toggle_parts()
         elif event.keycode == KEY_SPACE:
@@ -173,6 +181,7 @@ func _process(_delta):
         if not benchmark:
             hud.text = "MESHRECIPE    /    %s    /    %s FPS\nLOD counts   %s\n1 LOD0   2 LOD   3 MultiMesh   4 Both      Wheel Zoom    Space 1 / 100\nAdaptive modes    F1-F4 Inspect LOD    A Auto" % [
                 MODES[mode].to_upper(), Engine.get_frames_per_second(), str(fleet.stats().counts)]
+            hud.text += "\n0   Placement policy   " + ("ON" if automatic else "OFF")
             if config.has("parts"):
                 hud.text += "\nP   " + ("Release LOD0" if pose_enabled else "Inspect parts on one model")
 
@@ -228,9 +237,10 @@ func measure(n: int) -> Dictionary:
         frames.append((now-previous)/1000.0)
         previous = now
         gpu += RenderingServer.viewport_get_measured_render_time_gpu(canvas.get_viewport_rid())
+    var samples := frames.duplicate()
     frames.sort()
     var row := fleet.stats()
-    row.merge({"mode": MODES[mode], "copies": n, "frames": frames.size(),
+    row.merge({"mode": MODES[mode], "copies": n, "frames": frames.size(), "frame_ms": samples,
         "fps": 1000000.0*frames.size()/(previous-start), "p95_ms": frames[ceili(frames.size()*.95)-1],
         "gpu_ms": gpu/frames.size(),
         # End-of-sample device totals include the engine and all resident LODs.
@@ -280,7 +290,9 @@ func run_suite() -> bool:
             if n in [1, 100] and not capture(MODES[choice]+"_"+str(n)):
                 return false
             report.results.append(row)
-            print("MEASURE ", JSON.stringify(row))
+            var summary := row.duplicate()
+            summary.erase("frame_ms")
+            print("MEASURE ", JSON.stringify(summary))
     var file := FileAccess.open(output.path_join("results.json"), FileAccess.WRITE)
     if not file:
         return false

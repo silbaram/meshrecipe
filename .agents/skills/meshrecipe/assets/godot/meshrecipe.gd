@@ -29,14 +29,25 @@ var _last_view: Array = []
 var _preview := -1
 
 
-func configure(manifest_path: String, transforms: Array, mode: String) -> bool:
-	if mode not in ["base", "lod", "instanced", "combined"]:
+static func choose_mode(data: Dictionary, count: int) -> String:
+	var policy: Dictionary = data.get("placement", {})
+	var option: String = policy.get("instancing", "auto")
+	var batch: bool = option == "on" or (option == "auto" and count >= policy.get("instance_at", 50))
+	if data.levels.size() == 1:
+		return "instanced" if batch else "base"
+	return "combined" if batch else "lod"
+
+
+func configure(manifest_path: String, transforms: Array, mode: String = "auto") -> bool:
+	if mode not in ["auto", "base", "lod", "instanced", "combined"]:
 		return _fail("Unknown mode " + mode)
 	if not FileAccess.file_exists(manifest_path):
 		return _fail("Manifest not found " + manifest_path)
 	var data = JSON.parse_string(FileAccess.get_file_as_string(manifest_path))
 	if not data is Dictionary or not data.get("levels") is Array or data.levels.is_empty():
 		return _fail("Missing LOD levels")
+	if mode == "auto":
+		mode = choose_mode(data, transforms.size())
 	if not data.get("center") is Array or data.center.size() != 3:
 		return _fail("Expected a three-component center")
 	for value in data.center:

@@ -12,12 +12,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import batch_check
 import glb_images
-import glb_stats
 from glb_images import check
+from game_profiles import IMAGE_LIMITS as LIMITS
 from records import copy, digest, read, write
-
-
-LIMITS = (256, 512, 1024, 2048, 4096)
 
 
 def stats(path, rows, side):
@@ -39,8 +36,7 @@ def stats(path, rows, side):
 
 def process(src, dst, limit, cache):
     original = digest(src)
-    glb_stats.measure(src)  # Verify the GLB is self-contained before asking Blender to read it.
-    doc, parts = glb_images.views(src)
+    doc, parts, _ = glb_images.measured_views(src)
     rows = []
     if doc.get("images"):
         bindings, objects = glb_images.inspect(doc)

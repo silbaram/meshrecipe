@@ -4,7 +4,6 @@ from hashlib import sha256
 import math
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import batch
 import game_parts
@@ -12,12 +11,12 @@ import game_profiles
 import game_share
 import glb_stats
 import mesh_batch
-from records import SKILL, SCRIPTS, copy, digest, read, write
+from game_evidence import physics_evidence, valid_report, visual_evidence
+from game_profiles import GODOT_FILES, IMAGE_LIMITS
+from records import SCRIPTS, digest, read, require_unused, staged_output, write
 
 RATIOS = (1., .5, .225, .09)
 PIXELS = (480, 210, 80)
-GODOT_FILES = ("project.godot", "main.tscn", "demo.gd", "meshrecipe.gd", "parts.gd",
-               "physics_check.gd", "quality.gd")
 TEXTURE_LIMITS = {"desktop": (2048, 1024, 512, 256), "mobile": (512, 512, 256, 256)}
 
 
@@ -32,6 +31,9 @@ def arguments(commands):
     p.add_argument("--godot", action="store_true", help="Godot 4 데모와 측정 프로젝트 포함")
     p.add_argument("--verify-godot", type=Path, metavar="EXE", help="Godot 실행 파일로 화면·전환·물리 검사 후 발행")
     p.add_argument("--preset", choices=("godot", "unity", "unreal", "all"), help="엔진별 패키지와 가져오기 설정")
+    p.add_argument("--copies", type=int, default=1, help="장면에서 예상하는 동일 모델 배치 수")
+    p.add_argument("--instancing", choices=("auto", "on", "off"), default="auto",
+                   help="엔진별 인스턴싱 기본값 또는 수동 지정")
     p.add_argument("--groups", type=Path, help="가동부별 노드 목록 및 선택적 축과 중심 힌트 JSON")
     p.add_argument("--pivots", action="store_true", help="가동부별 회전 중심 계산")
     p.add_argument("--colliders", action="store_true", help="고정 충돌체와 가동부별 상자·원통 생성")
@@ -44,18 +46,22 @@ def map_limits(args):
     limits = args.texture_limits
     if args.texture_profile:
         limits = TEXTURE_LIMITS[args.texture_profile][:len(args.ratios)]
-    if limits and (len(limits) != len(args.ratios) or any(n not in (256, 512, 1024, 2048, 4096) for n in limits)
+    if limits and (len(limits) != len(args.ratios) or any(n not in IMAGE_LIMITS for n in limits)
                    or any(a < b for a, b in zip(limits, limits[1:]))):
         raise ValueError("LOD 수와 같은 개수로 256~4096의 2의 거듭제곱 상한을 같거나 작게 지정하세요.")
     return limits
 
 
+def _run_plan(exe, invoke, temp, script, step, data, *, filename=None):
+    plan = temp / (filename or f"{step}.json")
+    write(plan, data)
+    invoke(exe, SCRIPTS / script, ["--plan", plan], temp, temp / f"{step}.log")
+
+
 def resize_levels(inputs, limits, exe, invoke, temp):
-    plan = temp / "maps.json"
     jobs = [dict(source=str(src), target=str(temp / f"maps{i}.glb"), limit=limit)
             for i, (src, limit) in enumerate(zip(inputs, limits, strict=True))]
-    write(plan, dict(jobs=jobs))
-    invoke(exe, SCRIPTS / "game_maps.py", ["--plan", plan], temp, temp / "maps.log")
+    _run_plan(exe, invoke, temp, "game_maps.py", "maps", dict(jobs=jobs))
     return [Path(job["target"]) for job in jobs]
 
 
@@ -77,44 +83,6 @@ def inspect_source(path):
     return mesh_batch._metadata(doc), images, slots, stats
 
 
-def visual_evidence(data, levels):
-    """Require one passing sample per view and level, even if the summary says OK."""
-    camera = data["camera"]
-    order = list(range(len(levels))) + list(range(len(levels)-2, -1, -1))
-    if (data["level_sha256"] != [level["glb_sha256"] for level in levels]
-            or camera["passed"] is not True or camera["boundaries_passed"] is not True
-            or camera["samples"] != 241 or camera["order"] != order
-            or [(t["from"], t["to"]) for t in camera["transitions"]] != list(zip(order, order[1:]))
-            or any(t["passed"] is not True for t in camera["transitions"])):
-        return False
-    expected = {(v, i) for v in range(3) for i in range(1, len(levels))}
-    for key, index in (("views", "lod"), ("switch_pairs", "to")):
-        rows = data[key]
-        if not isinstance(rows, list) or len(rows) != len(expected):
-            return False
-        if {(r["view"], r[index]) for r in rows} != expected:
-            return False
-        if any(r["passed"] is not True or r["valid"] is not True for r in rows):
-            return False
-    return all(r["from"] == r["to"] - 1 and
-               math.isclose(r["diameter"], levels[r["from"]]["min_pixels"], rel_tol=1e-6)
-               for r in data["switch_pairs"])
-
-
-def physics_evidence(data, manifest):
-    parts = manifest["parts"]
-    groups = parts["groups"] if parts["pivots_enabled"] else []
-    count = len(parts["colliders"]) if parts["colliders_enabled"] else 0
-    stages = ("rest", "rotated", "restored") if groups else ("rest",)
-    level = manifest["levels"][0]
-    return (data["lod0_sha256"] == level["glb_sha256"] and data["mesh_count"] == level["objects"]
-            and data["pivot_count"] == len(groups) == len(data["pivots"])
-            and {p["name"]: p["meshes"] for p in data["pivots"]} ==
-                {g["name"]: len(g["nodes"]) for g in groups}
-            and data["collider_count"] == count and data["physics_hits"] == dict.fromkeys(stages, count)
-            and data["crowd_cleanup"] is True)
-
-
 def verify_godot(stage, executable):
     """Run only the packaged adapter. Bind both checks to the exact export."""
     signature = digest(stage / "manifest.json")
@@ -133,14 +101,7 @@ def verify_godot(stage, executable):
         except subprocess.TimeoutExpired as exc:
             raise ValueError(f"Godot 검사 시간 초과  {report.name}") from exc
         data = read(report) if report.is_file() else {}
-        try:
-            valid = (not result.returncode and data["passed"] is True and data["manifest_sha256"] == signature
-                     and data["source_sha256"] == manifest["source_sha256"]
-                     and (visual_evidence(data, manifest["levels"]) if report.stem == "quality"
-                          else physics_evidence(data, manifest)))
-        except (KeyError, IndexError, TypeError, ValueError):
-            valid = False
-        if not valid:
+        if result.returncode or not valid_report(report.stem, data, manifest, signature):
             data = data if isinstance(data, dict) else {}
             issues = [item for key in ("views", "switch_pairs") if isinstance(data.get(key), list)
                       for item in data[key] if isinstance(item, dict) and item.get("passed") is not True]
@@ -151,12 +112,7 @@ def verify_godot(stage, executable):
         raise ValueError("Godot 검사 중 매니페스트 또는 GLB가 변경되었습니다.")
 
 
-def build(args, exe, invoke, temp, stage):
-    source = args.glb.resolve(strict=True)
-    original = digest(source)
-    pixels = thresholds(args.ratios, args.pixels)
-    metadata, images, slots, stats = inspect_source(source)
-    names = [mat.get("name") for mat in (metadata[0][0] or [])]
+def _part_plan(args, source, slots):
     keep = None if args.merge_static is None else batch.protected(args.merge_static)
     parts_plan = None
     if args.pivots or args.colliders:
@@ -166,16 +122,74 @@ def build(args, exe, invoke, temp, stage):
             keep.update(n for g in parts_plan["groups"] for n in g["nodes"])
     if keep and keep - slots.keys():
         raise ValueError(f"누락된 부품  {sorted(keep - slots.keys())}")
-    plan = temp / "plan.json"
-    write(plan, dict(source=str(source), ratios=args.ratios))
-    invoke(exe, SCRIPTS / "game_lod.py", ["--plan", plan], temp, temp / "lod.log")
+    return parts_plan, keep
+
+
+def _mapped_textures(source, target, limit, folder, expected):
+    report = read(target.with_suffix(".maps.json"))
+    if not (report["passed"] and report["source_sha256"] == digest(source)
+            and report["target_sha256"] == digest(target) and report["limit"] == limit):
+        raise ValueError(f"{folder.name} 텍스처 파일 불일치")
+    meta, blobs, slots, stats = inspect_source(target)
+    if (meta, slots, stats["triangles"]) != expected:
+        raise ValueError(f"{folder.name} 텍스처 변경 후 재질 또는 형상 정보 불일치")
+    write(folder / "maps.json", report)
+    return blobs, report["after"]["rgba8_mip_bytes"]
+
+
+def _pack_mesh(raw, folder, keep, merged):
+    if keep is not None:
+        try:
+            report = mesh_batch.merge(raw, merged, keep)
+            raw = merged
+        except mesh_batch.NoStaticPair as error:
+            report = dict(skipped=str(error))
+        write(folder / "batch.json", report)
+    path = folder / "model.glb"
+    shared = game_share.share(raw, path)
+    if not shared["passed"]:
+        raise ValueError(f"{folder.name} 메시 공유 검증 실패")
+    write(folder / "sharing.json", shared)
+    return path, shared
+
+
+def _verify_exports(stage, levels, fbx_enabled, exe, invoke, temp):
+    outputs = [str(stage / level["glb"]) for level in levels]
+    _run_plan(exe, invoke, temp, "game_lod.py", "check", dict(verify=outputs))
+    if fbx_enabled:
+        invoke(exe, SCRIPTS / "game_fbx.py",
+               ["--glb", *outputs, "--out", *(Path(p).parent for p in outputs)], temp, temp / "fbx.log")
+    for entry in levels:
+        path = stage / entry["glb"]
+        folder = path.parent
+        reports = [read(folder / "glb.json")]
+        if fbx_enabled:
+            fbx = read(folder / "fbx.json")
+            if fbx["source_sha256"] != entry["glb_sha256"] or fbx["fbx_sha256"] != digest(folder / "model.fbx"):
+                raise ValueError("FBX 입력 또는 출력 해시 불일치")
+            entry.update(fbx=f"{folder.name}/model.fbx", fbx_sha256=fbx["fbx_sha256"])
+            reports.append(fbx)
+        if digest(path) != entry["glb_sha256"] or not all(
+                result["passed"] and all(result[key] == entry[key] for key in ("triangles", "objects"))
+                for result in reports):
+            raise ValueError(f"{folder.name} 재입력 검사 실패")
+
+
+def build(args, exe, invoke, temp, stage):
+    source = args.glb.resolve(strict=True)
+    original = digest(source)
+    pixels = thresholds(args.ratios, args.pixels)
+    metadata, images, slots, stats = inspect_source(source)
+    names = [mat.get("name") for mat in (metadata[0][0] or [])]
+    parts_plan, keep = _part_plan(args, source, slots)
+    _run_plan(exe, invoke, temp, "game_lod.py", "lod", dict(source=str(source), ratios=args.ratios),
+              filename="plan.json")
     geometry = read(temp / "geometry.json")
     manifest = dict(schema=1, source_sha256=original, source_stats=stats,
                     center=geometry["center"], floor_y=geometry["floor_y"],
                     radius=geometry["radius"], cell_size=geometry["radius"]*20,
                     shared_materials=bool(names and all(names) and len(set(names)) == len(names)),
                     levels=[])
-    outputs = []
     inputs = [source, *(temp / f"level{i}.glb" for i in range(1, len(args.ratios)))]
     limits = map_limits(args)
     mapped = resize_levels(inputs, limits, exe, invoke, temp) if limits and images else None
@@ -196,75 +210,39 @@ def build(args, exe, invoke, temp, stage):
             raise ValueError(f"{name} 단계별 삼각형·부품·재질·이미지 검사 실패")
         previous = count
         if mapped:
-            report = read(mapped[i].with_suffix(".maps.json"))
-            if not (report["passed"] and report["source_sha256"] == digest(raw)
-                    and report["target_sha256"] == digest(mapped[i]) and report["limit"] == limits[i]):
-                raise ValueError(f"{name} 텍스처 파일 불일치")
+            blobs, mip_bytes = _mapped_textures(raw, mapped[i], limits[i], folder, (metadata, slots, count))
             raw = mapped[i]
-            mapped_meta, blobs, layout, metrics = inspect_source(raw)
-            if mapped_meta != meta or layout != slots or metrics["triangles"] != count:
-                raise ValueError(f"{name} 텍스처 변경 후 재질 또는 형상 정보 불일치")
-            write(folder / "maps.json", report)
         key = tuple(sha256(b).digest() for b in blobs)
         set_id = material_sets.setdefault(key, len(material_sets))
         if mapped:
-            resident[set_id if manifest["shared_materials"] else i] = report["after"]["rgba8_mip_bytes"]
-        if keep is not None:
-            merged = temp / f"batch{i}.glb"
-            try:
-                report = mesh_batch.merge(raw, merged, keep)
-                raw = merged
-            except mesh_batch.NoStaticPair as error:
-                report = dict(skipped=str(error))
-            write(folder / "batch.json", report)
-        path = folder / "model.glb"
-        shared = game_share.share(raw, path)
-        if not shared["passed"]:
-            raise ValueError(f"{name} 메시 공유 검증 실패")
-        write(folder / "sharing.json", shared)
+            resident[set_id if manifest["shared_materials"] else i] = mip_bytes
+        path, shared = _pack_mesh(raw, folder, keep, temp / f"batch{i}.glb")
         entry = dict(lod=i, glb=f"{name}/model.glb", glb_sha256=digest(path), min_pixels=minimum,
                      material_set=set_id,
                      requested_ratio=ratio, **audit, objects=shared["meshes_before"],
                      meshes=shared["meshes_after"], **glb_stats.measure(path))
-        outputs.append(str(path))
         manifest["levels"].append(entry)
     manifest["reuse_material_sets"] = manifest["shared_materials"]
     manifest["shared_materials"] = manifest["shared_materials"] and len(material_sets) == 1
     if mapped:
         initial = read(stage / "LOD0" / "maps.json")["before"]["rgba8_mip_bytes"]
+        total = sum(resident.values())
         manifest["texture_memory"] = dict(source_set_rgba8_mips=initial,
-                                          resident_sets=len(resident), resident_rgba8_mips=sum(resident.values()),
-                                          exceeds_source_set=sum(resident.values()) > initial)
+                                          resident_sets=len(resident), resident_rgba8_mips=total,
+                                          exceeds_source_set=total > initial)
     if parts_plan:
-        doc = glb_stats.document(Path(outputs[0]))[0]
+        doc = glb_stats.document(stage / manifest["levels"][0]["glb"])[0]
         indices = {doc["nodes"][ref]["name"]: i for i, ref in enumerate(doc["scenes"][0]["nodes"])}
         for group in parts_plan["groups"]:
             group["node_indices"] = [indices[n] for n in group["nodes"]]
         manifest["parts"] = parts_plan
-    check = temp / "check.json"
-    write(check, dict(verify=outputs))
-    invoke(exe, SCRIPTS / "game_lod.py", ["--plan", check], temp, temp / "check.log")
-    if args.fbx:
-        invoke(exe, SCRIPTS / "game_fbx.py",
-               ["--glb", *outputs, "--out", *(Path(p).parent for p in outputs)], temp, temp / "fbx.log")
-    for entry in manifest["levels"]:
-        path = stage / entry["glb"]
-        folder = path.parent
-        report = read(folder / "glb.json")
-        if args.fbx:
-            fbx = read(folder / "fbx.json")
-            if fbx["source_sha256"] != entry["glb_sha256"] or fbx["fbx_sha256"] != digest(folder / "model.fbx"):
-                raise ValueError("FBX 입력 또는 출력 해시 불일치")
-            entry.update(fbx=f"{folder.name}/model.fbx", fbx_sha256=fbx["fbx_sha256"])
-        if digest(path) != entry["glb_sha256"] or not all(
-                result["passed"] and all(result[key] == entry[key] for key in ("triangles", "objects"))
-                for result in ([report, fbx] if args.fbx else [report])):
-            raise ValueError(f"{folder.name} 재입력 검사 실패")
+    _verify_exports(stage, manifest["levels"], args.fbx, exe, invoke, temp)
     if args.godot:
-        for name in GODOT_FILES:
-            copy(SKILL / "assets" / "godot" / name, stage / "Godot" / name)
+        game_profiles.copy_godot(stage)
     if args.preset:
-        manifest["profiles"] = game_profiles.create(stage, manifest, args.preset)
+        manifest["profiles"] = game_profiles.create(stage, manifest, args.preset, args.copies, args.instancing)
+    if args.godot:
+        manifest["placement"] = game_profiles.placement("godot", args.copies, args.instancing, len(manifest["levels"]))
     if digest(source) != original:
         raise ValueError("작업 도중 원본 파일이 변경되었습니다.")
     write(stage / "manifest.json", manifest)
@@ -275,6 +253,9 @@ def build(args, exe, invoke, temp, stage):
 
 def run(args, blender_exe, invoke):
     engines = game_profiles.targets(args.preset)
+    game_profiles.placement("godot", args.copies, args.instancing)
+    if not (engines or args.godot or args.verify_godot) and (args.copies != 1 or args.instancing != "auto"):
+        raise ValueError("--copies와 --instancing은 --preset 또는 Godot 출력에 사용하세요.")
     if args.verify_godot:
         args.verify_godot = args.verify_godot.resolve(strict=True)
         if not args.verify_godot.is_file():
@@ -286,22 +267,14 @@ def run(args, blender_exe, invoke):
         raise ValueError("--groups에는 --pivots 또는 --colliders를 함께 지정하세요.")
     map_limits(args)
     out = args.out.absolute()
-    if out.exists() or out.is_symlink():
-        raise FileExistsError(out)
+    require_unused(out)
     if not args.glb.is_file() or args.glb.suffix.lower() != ".glb":
         raise ValueError("정적 GLB 파일을 지정하세요.")
     thresholds(args.ratios, args.pixels)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".game-", dir=out.parent) as tmp:
-        temp = Path(tmp)
-        stage = temp / "package"
-        stage.mkdir()
+    with staged_output(out, ".game-", "package") as stage:
         try:
-            counts = build(args, blender_exe(), invoke, temp, stage)
+            counts = build(args, blender_exe(), invoke, stage.parent, stage)
         except (TypeError, IndexError, AttributeError, OverflowError) as exc:
             raise ValueError(f"입력 파일 또는 검사 결과 형식 오류  {exc}") from exc
-        if out.exists() or out.is_symlink():
-            raise FileExistsError(out)
-        stage.rename(out)
     print(json.dumps(dict(manifest=str(out / "manifest.json"), triangles=counts,
                           fbx=args.fbx, godot=args.godot), ensure_ascii=False))

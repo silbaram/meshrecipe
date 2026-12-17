@@ -1,4 +1,4 @@
-# 게임용 LOD와 Godot
+# 게임용 LOD와 엔진별 검증
 
 정적 모델의 화면 크기에 따라 형상을 전환하거나 반복 배치 비용을 줄일 때 쓴다. Blender로 확인한 분리형 GLB를 입력한다. 기존 작업에서 채택한 경량본이 있으면 파일과 검사 기록을 대조하고 그 GLB를 사용한다. 지정한 삼각형 상한과 텍스처 예산은 먼저 [용도별 최적화](budget.md)에서 처리한다.
 
@@ -28,6 +28,22 @@ python -B scripts/job.py game --glb model.glb --merge-static moving.json --group
 - **텍스처**. 기본값은 원본 공유다. `--texture-profile mobile`은 512·512·256·256, `desktop`은 2048·1024·512·256 픽셀을 긴 변 상한으로 둔다. `--texture-limits 1024 512 256 256`처럼 직접 지정해도 된다. 작은 이미지는 그대로 유지하며, 축소가 필요한 알파 PNG와 데이터 맵 JPEG 등은 안전하게 중단한다. 동일 이미지 세트는 검증한 고유 재질 이름으로 공유한다. 모든 단계가 동시에 로드되므로 해상도 종류가 늘면 메모리도 늘 수 있다. 각 maps.json과 manifest의 texture_memory에서 밉맵 포함 RGBA8 추정치와 exceeds_source_set을 확인하고, 실측은 같은 기기에서 비교한다.
 - **엔진 선택**. `--preset godot`은 GLB와 실행 프로젝트, `unity`와 `unreal`은 FBX 및 가져오기 참고용 JSON, `all`은 세 종류를 출력한다. JSON은 MeshRecipe에서 쓰는 모델 목록이다. [Unity의 화면 높이 기준](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/LOD-screenRelativeTransitionHeight.html)과 [Unreal의 FBX LOD 가져오기](https://dev.epicgames.com/documentation/unreal-engine/importing-static-mesh-lods-using-fbx-in-unreal-engine?lang=en-US)를 참고해 대상 프로젝트에서 직접 등록한다. 단위와 1080p 기준 화면 크기는 초기 설정값이며 엔진마다 경계와 전환을 확인한다. Unity·Unreal의 자동 등록, 재질 생성, 물리 동작은 이 출력 단계에서 검증되지 않는다.
 
+## 반복 배치와 데스크톱 자동 설정
+
+`game --preset all`에 `--copies 100`을 추가하면 예상 배치 수가 각 프로필에 기록된다. 기본은 한 대다. `--instancing auto`는 Godot·Unity에서 50대부터 병행하고 Unreal은 LOD를 유지한다. `--instancing on` 또는 `off`로 바꿀 수 있다. 한 단계만 출력하면 LOD 전환은 생략한다. 이 기준은 ORBIT-04 시험에서 정한 보수적인 시작값이다. 실제 모델과 기기에서 확인한다.
+
+기본 패키지만 필요하면 여기서 마친다. Unity와 Unreal의 자동 구성이 필요하면 별도 MR-Dev 템플릿과 새 출력 폴더를 사용한다. 설치한 스킬에는 어댑터 소스만 들어 있다.
+
+```powershell
+python -B scripts/game_desktop.py --game game-checked --template D:/MR-Dev --out D:/MR4 --copies 100
+```
+
+준비 도구는 원본 MR-Dev 또는 아직 편집하지 않은 검증 묶음에서 설정·빈 맵·메모리 도구 49개를 해시로 확인한다. 기존 프리팹이나 모델을 가져오지 않는다. 4단계, 1080p 기준 정수 전환값, 단일 공유 텍스처 세트, 첫 UV 채널, 정규화해도 고유한 재질·부품 이름이 필요하다. 원본 프로젝트를 보존하고 출력에는 새 폴더를 지정한다. 에디터를 실행하기 전까지는 준비 완료로만 기록한다.
+
+- Unity 6000.7.0f1은 URP용 금속도와 매끄러움, 기본색·노멀, LODGroup과 가동부 계층을 만든다. 검사용 프리팹과 추천 설정 프리팹을 구분한다.
+- Unreal 5.5.4는 재질·노멀 방향, LOD와 인스턴싱 설정을 새 경로에 만들고 다시 열어 슬롯과 임계값을 대조한다. 가동부와 충돌체는 검사 장면에서 조립한다. FBX 스무딩과 탄젠트 포함 여부는 각 단계의 `fbx.json`에서 확인한다. 유효한 탄젠트가 없으면 Unreal에서 다시 계산한다.
+- [데스크톱 실행 안내](../assets/desktop/README.md)를 따른다. 검사 실행은 각 엔진에서 새로 생성한 결과만 사용한다. 같은 GPU·버전의 결과끼리 비교하고 수동 설정, 미실행과 실패를 구분한다.
+
 ## 확인할 기록
 
 그룹 파일은 중복 키와 `null`을 허용하지 않는다. `--pivots`에서 가동부를 찾지 못하면 발행을 중단한다. 축이 필요하면 `--groups`에 실제 노드 목록을 명시하고, 고정 물체의 충돌만 필요하면 `--colliders`만 사용한다.
@@ -44,6 +60,7 @@ python -B scripts/job.py game --glb model.glb --merge-static moving.json --group
 | 조작 | 결과 |
 | --- | --- |
 | 1 / 2 / 3 / 4 | LOD0 고정 / 자동 LOD / LOD0 MultiMesh / 자동 LOD와 MultiMesh |
+| 0 | 실제 배치 수를 기준으로 인스턴싱 자동 선택 복귀 |
 | 마우스 휠, 스페이스 | 한 대일 때 확대·축소, 한 대와 100대 전환 |
 | 2 또는 4에서 F1~F4, A | 고정 카메라로 각 단계 비교, 자동 전환 복귀 |
 | 한 대에서 P | 부품 회전과 충돌체 활성화, 다시 누르면 자동 배치로 복귀 |
@@ -70,6 +87,6 @@ godot --headless --path Godot --script res://physics_check.gd -- "$PWD/physics-0
 godot --path Godot --disable-vsync --audio-driver Dummy --rendering-method forward_plus --rendering-driver vulkan -- benchmark "$PWD/run-01"
 ```
 
-근거리와 원거리 왕복 후 한 위치에서 단계별 화면을 저장한다. 이어 1920×1080에서 1·10·50·100대, 네 모드를 시험한다. `results.json`의 FPS, 프레임 시간 95백분위, 화면·그림자 드로 콜, 실제 단계와 스크린샷을 함께 본다. 로딩과 전환 비용은 정상 상태 FPS에 포함되지 않는다. 단일 고정 장면의 수치는 대상 기기와 실제 게임에서 다시 측정한다.
+근거리와 원거리 왕복 후 한 위치에서 단계별 화면을 저장한다. 이어 1920×1080에서 1·10·50·100대, 네 모드를 시험한다. `results.json`의 FPS, 프레임 시간 95백분위, 화면·그림자 드로 콜, 실제 단계와 스크린샷을 함께 본다. `frame_ms`에는 정렬 전 프레임 시간을 남긴다. Godot의 `configure`에서 모드를 생략하거나 `auto`를 지정하면 실제 배치 수에 따라 설정한다. 측정은 네 모드를 모두 명시한다. 로딩과 전환 비용은 정상 상태 FPS에 포함되지 않는다.
 
 각 측정 끝의 `video_bytes_device`, `texture_bytes_device`, `buffer_bytes_device`는 Godot이 보고한 전체 비디오 메모리와 텍스처·버퍼 사용량(바이트)이다. 엔진과 상주 LOD가 포함되므로 세 값을 합산하거나 특정 모델 한 대의 비용으로 환산하지 않는다. 장치가 값을 제공하지 않거나 0을 반환하면 미측정으로 해석한다.

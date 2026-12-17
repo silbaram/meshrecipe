@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe/scripts"))
 import game
 import job
-from records import digest, read, write
+from records import digest, read, staged_output, write
 from test_mesh_batch import fixture, encode
 
 
@@ -65,6 +65,37 @@ class GameTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.cli()
         self.assertEqual(self.invoke.call_count, 2)
+
+    def test_staged_output_preserves_concurrent_result(self):
+        with self.assertRaises(FileExistsError):
+            with staged_output(self.out, ".test-") as stage:
+                (stage/"mine").write_bytes(b"new")
+                self.assertFalse(self.out.exists())
+                self.out.mkdir()
+                (self.out/"other").write_bytes(b"keep")
+        self.assertEqual((self.out/"other").read_bytes(), b"keep")
+        self.assertFalse((self.out/"mine").exists())
+        self.assertFalse(stage.parent.exists())
+
+    def test_mapped_texture_receipt_requires_unchanged_source_and_geometry(self):
+        mapped = self.root/"mapped.glb"
+        mapped.write_bytes(self.source.read_bytes())
+        meta, blobs, slots, stats = game.inspect_source(self.source)
+        expected = meta, slots, stats["triangles"]
+        receipt = dict(passed=True, source_sha256=digest(self.source),target_sha256=digest(mapped),
+                       limit=512,after=dict(rgba8_mip_bytes=1234))
+        report = mapped.with_suffix(".maps.json")
+        self.out.mkdir()
+        for change in (dict(passed=False),dict(source_sha256="other"),dict(target_sha256="other"),dict(limit=256)):
+            write(report,dict(receipt,**change),replace=True)
+            with self.assertRaises(ValueError):
+                game._mapped_textures(self.source,mapped,512,self.out,expected)
+        write(report,receipt,replace=True)
+        with self.assertRaises(ValueError):
+            game._mapped_textures(self.source,mapped,512,self.out,(meta,slots,0))
+        self.assertFalse((self.out/"maps.json").exists())
+        self.assertEqual(game._mapped_textures(self.source,mapped,512,self.out,expected),(blobs,1234))
+        self.assertEqual(read(self.out/"maps.json"),receipt)
 
     def test_protected_parts_and_blended_nodes(self):
         keep = self.root / "list.json"

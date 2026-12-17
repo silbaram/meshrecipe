@@ -126,6 +126,33 @@ def portable_paths(files):
     return patch.object(export_fbx_bin, "_gen_vid_path", relative)
 
 
+def tangent_check():
+    """Only export a tangent layer when every mesh has a usable basis."""
+    checked = set()
+    for obj in bpy.context.scene.objects:
+        mesh = obj.data
+        if mesh in checked:
+            continue
+        checked.add(mesh)
+        if len(mesh.uv_layers) != 1:
+            return False, "requires_one_uv"
+        uv = _buffer(mesh.uv_layers[0].uv, "vector", 2).reshape(-1, 3, 2)
+        a, b = uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
+        if np.any(np.abs(a[:, 0]*b[:, 1] - a[:, 1]*b[:, 0]) <= 1e-12):
+            return False, "degenerate_uv"
+        try:
+            mesh.calc_tangents()
+            t = _buffer(mesh.loops, "tangent", 3)
+            n = _buffer(mesh.corner_normals, "vector", 3)
+            if not np.isfinite(t).all() or np.any(np.linalg.norm(np.cross(n, t), axis=1) < .99):
+                return False, "invalid_basis"
+        except RuntimeError:
+            return False, "unsupported_basis"
+        finally:
+            mesh.free_tangents()
+    return True, "verified"
+
+
 def export(src, folder):
     source_sha = digest(src)
     measure(src)
@@ -148,10 +175,17 @@ def export(src, folder):
           "GLB 노드 이름 또는 메시 공유 불일치")
     files, bindings = prepare_media(doc, parts, slots, before[2], folder)
     path = folder / "model.fbx"
+    tangents, basis = tangent_check()
     with portable_paths(files):
         check("FINISHED" in bpy.ops.export_scene.fbx(
             filepath=str(path), object_types={"MESH"}, use_mesh_modifiers=False, bake_anim=False,
-            path_mode="COPY", embed_textures=True), "FBX 내보내기 실패")
+            mesh_smooth_type="FACE", use_tspace=tangents, path_mode="COPY", embed_textures=True), "FBX 내보내기 실패")
+    with path.open("rb") as stream:
+        layers = stream.read()
+        check(b"LayerElementSmoothing" in layers, "FBX 스무딩 레이어 누락")
+        if tangents:
+            check(b"LayerElementTangent" in layers and b"LayerElementBinormal" in layers, "FBX 탄젠트 누락")
+        del layers
     if files:
         raw = path.read_bytes()
         check(all(p.encode("utf-8") not in raw for p in (str(folder), folder.as_posix())),
@@ -174,7 +208,8 @@ def export(src, folder):
     warnings = ["FBX는 PBR 수치·발광·투명도의 동일한 표현을 보장하지 않습니다. GLB를 기준으로 확인하세요."]
     if any(not row["embedded"] for row in textures):
         warnings.append("금속도·거칠기 맵은 별도 제공됩니다. bindings의 이미지에서 G는 거칠기, B는 금속도입니다.")
-    return dict(passed=True, source_sha256=source_sha, fbx_sha256=digest(path),
+    return dict(passed=True, source_sha256=source_sha, fbx_sha256=digest(path), smoothing="FACE",
+                export_tangents=tangents, tangent_check=basis,
                 before=before[3], after=after[3], **after[3], textures=textures, bindings=bindings,
                 metrics=metrics, warnings=warnings, checks=dict(world_corners=True, uv=True,
                 normal_directions=True, face_materials=True, mesh_sharing=True,

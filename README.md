@@ -91,7 +91,7 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 > $meshrecipe 이 GLB에 자동 LOD를 만들고 Godot에서 100대를 배치해 인스턴싱 전후를 비교해 줘.
 
-[게임용 패키지](.agents/skills/meshrecipe/references/game.md)는 LOD별 텍스처 상한, 피벗, 충돌체와 엔진별 출력을 지원합니다. `--verify-godot`을 지정하면 화면·전환 검사와 가동부 또는 충돌체가 포함된 경우의 물리 검사까지 통과해야 결과 폴더가 생성됩니다. Unity와 Unreal에는 FBX와 설정 참고 자료를 제공합니다.
+[게임용 패키지](.agents/skills/meshrecipe/references/game.md)는 LOD별 텍스처 상한, 피벗, 충돌체와 엔진별 출력을 지원합니다. `--verify-godot`을 지정하면 화면·전환 검사와 해당 모델의 물리 검사를 통과한 뒤 발행합니다. `--copies`로 배치 수를 지정할 수 있습니다. Unity·Unreal은 FBX와 설정을 출력하며, 별도 MR-Dev 템플릿이 있으면 자동 설정과 반복 측정을 위한 독립 프로젝트를 만들 수 있습니다. 새 어댑터의 실제 에디터 검증 범위는 [진행 기록](docs/roadmap.md)을 참고하세요.
 
 > $meshrecipe 이 굴착기 편집본에서 운전석 유리 투명도를 유지한 채 GLB만 다시 내보내고 비교해 줘.
 
