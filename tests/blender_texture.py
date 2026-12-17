@@ -25,6 +25,13 @@ for i, (name, alpha) in enumerate((("Shell", 1), ("Glass", .45), ("Invisible", 0
     if i == 1:
         for loop in obj.data.uv_layers.active.uv:
             loop.vector = 3 * loop.vector
+        layers = obj.data.uv_layers
+        decal = layers.new(name="DecalUV", do_init=True)
+        for loop in decal.uv:
+            u, v = loop.vector
+            loop.vector = (1-u, 1-v)
+        layers.active_index = 0
+        layers[0].active_render = True
     mat = bpy.data.materials.new(name)
     obj.data.materials.append(mat)
     sockets = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED").inputs
@@ -83,6 +90,29 @@ def test_texture(root):
     assert abs(values["Glass"]["metallic"] - .217) < 1e-6
     assert abs(values["Invisible"]["roughness"] - .413) < 1e-6
     assert values["Shell"]["metallic"] == values["Shell"]["roughness"] == 1
+
+    # A pinned layer may differ from the active render UV. Confirm the saved coordinates.
+    pinned = root / "pinned.json"
+    pin = dict(source_sha256=digest(blend), slots={"Glass":"DecalUV"})
+    write(pinned, dict(read(manifest), model_uv=pin))
+    cli(root / "pinned", "--manifest", pinned)
+    check = read(root / "pinned/audit.json")
+    assert check["uv"]["required_layers"] == {"Panel_Glass":"DecalUV"}
+    assert check["passed"] and check["roundtrip"]["passed"]
+    inspect = root / "uv_check.py"
+    inspect.write_text("""import bpy, sys
+coords = []
+for path in sys.argv[sys.argv.index("--")+1:]:
+    bpy.ops.wm.open_mainfile(filepath=path)
+    layers = bpy.data.objects["Panel_Glass"].data.uv_layers
+    coords.append([tuple(loop.vector) for loop in layers["DecalUV"].uv])
+assert layers["DecalUV"].active_render and coords[0] == coords[1]
+""", encoding="utf-8")
+    job.invoke(job.blender_exe(), inspect, [blend, root / "pinned/model.blend"], root, root / "uv_check.log")
+    cli(root / "replace-pin", "--manifest", pinned, "--uv", "replace", code=2)
+    write(pinned, dict(read(manifest), model_uv=dict(pin, slots={"Glass":"MissingUV"})), replace=True)
+    cli(root / "missing-pin", "--manifest", pinned, code=2)
+    assert not (root / "missing-pin").exists() and not (root / "replace-pin").exists()
 
     saved = {p: digest(p) for p in out.rglob("*") if p.is_file()}
     cli(out, "--manifest", manifest, code=2)

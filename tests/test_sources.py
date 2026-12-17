@@ -352,6 +352,17 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(request.get_header("Authorization"), f"Bearer {token}")
             self.assertIsNone(opener.call_args.args[0]().redirect_request(None))
 
+    def test_helpers_do_not_inherit_debug_logs_or_repository_overrides(self):
+        unsafe = dict(GIT_TRACE="1", GIT_DIR="unrelated", GH_DEBUG="api", GCM_TRACE="1",
+                      GIT_CONFIG_COUNT="1", SSH_ASKPASS="gui")
+        with patch.dict(os.environ, unsafe), patch.object(sources.subprocess, "run") as run:
+            run.return_value = SimpleNamespace(returncode=0, stdout="test\n")
+            self.assertEqual(sources._credential(["git", "credential", "fill"]), "test")
+            env = run.call_args.kwargs["env"]
+            self.assertTrue(unsafe.keys().isdisjoint(env))
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(env["GIT_CEILING_DIRECTORIES"], str(SCRIPTS.parent))
+
     def test_auth_helper_order(self):
         with patch.dict(os.environ, GH_TOKEN="", GITHUB_TOKEN=""), \
                 patch.object(sources, "_credential", side_effect=["", "username=name\npassword=git_token"]) as helper:

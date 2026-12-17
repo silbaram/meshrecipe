@@ -36,11 +36,11 @@ def _invalid(uv, loops, *, positive=False):
     return failed
 
 
-def _existing(mesh, loops):
+def _existing(mesh, loops, required=None):
     # Render UV controls unqualified image nodes. Preserve its name, pins and
     # coordinates, even when the user selected another map in the UV editor.
     layers = mesh.uv_layers
-    layer = next((l for l in layers if l.active_render), layers.active)
+    layer = layers.get(required) if required else next((l for l in layers if l.active_render), layers.active)
     if layer is None:
         return None, "missing UV"
     uv = _buffer(layer.uv, "vector", 2)
@@ -114,7 +114,7 @@ def _repair(mesh, uv, loops, margin):
     return len(indices)
 
 
-def unwrap(objects, mode="auto", margin=0.003):
+def unwrap(objects, mode="auto", margin=0.003, *, required=None):
     """Give each unique snapshot mesh one usable render layer for TEXCOORD_0.
 
     auto keeps usable render UVs, keep requires them and replace regenerates all.
@@ -122,6 +122,9 @@ def unwrap(objects, mode="auto", margin=0.003):
     unit-tile gap at packing time, before density normalization.
     """
     objects = list(objects)
+    required = required or {}
+    if required and (mode == "replace" or required.keys() - {o.name for o in objects}):
+        raise ValueError("전용 UV의 대상 메시와 유지 방식을 확인하세요.")
     if mode not in {"auto", "keep", "replace"}:
         raise ValueError("UV mode must be auto, keep or replace")
     if not 0 <= margin < 0.25:
@@ -140,8 +143,11 @@ def unwrap(objects, mode="auto", margin=0.003):
             if not mesh.loop_triangles:
                 raise ValueError(f"{obj.name}: no triangles to unwrap")
             loops = _buffer(mesh.loop_triangles, "loops", 3, np.int32)
-            name, uv = _existing(mesh, loops) if mode != "replace" else (None, None)
+            pinned = required.get(obj.name)
+            name, uv = _existing(mesh, loops, pinned) if mode != "replace" else (None, None)
             if name is None:
+                if pinned:
+                    raise ValueError(f"{obj.name} 전용 UV를 유지할 수 없습니다  {pinned} ({uv})")
                 if mode == "keep":
                     raise ValueError(f"{obj.name}: {uv} (UV mode keep)")
                 uv = _project(obj, margin)
@@ -188,7 +194,7 @@ def unwrap(objects, mode="auto", margin=0.003):
         layers.active_index = 0
         layers[0].active_render = True
         obj.data.update()
-    return dict(mode=mode, margin=margin, objects=len(objects), generated=len(densities),
+    return dict(mode=mode, required_layers=required, margin=margin, objects=len(objects), generated=len(densities),
                 kept=len(objects) - len(densities), triangles=triangles, degenerate_triangles=0,
                 bounds=dict(min=low.tolist(), max=high.tolist()), removed_extra_layers=removed,
                 target_uv_per_meter=target, repaired_faces=repaired,

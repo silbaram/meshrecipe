@@ -104,9 +104,14 @@ def _local(path, limit):
 def _credential(command, stdin=""):
     """Use a noninteractive helper. Neither its output nor the request headers enter logs."""
     try:
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GH_PROMPT_DISABLED="1")
+        # Keep user logins, without inheriting tracing, repository overrides or an interactive prompt.
+        cwd = Path(__file__).resolve().parent
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("GIT_", "GCM_TRACE", "GH_DEBUG", "SSH_ASKPASS"))}
+        env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GH_PROMPT_DISABLED="1",
+                   GIT_CEILING_DIRECTORIES=str(cwd.parent))
         result = subprocess.run(command, input=stdin, text=True, encoding="utf-8", capture_output=True,
-                                cwd=Path(__file__).resolve().parent, env=env, timeout=12)
+                                cwd=cwd, env=env, timeout=12)
         return result.stdout.strip() if not result.returncode else ""
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return ""

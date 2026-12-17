@@ -10,19 +10,22 @@ def _integer(value, minimum=0):
     return value
 
 
-def _position_count(doc, index, size):
-    accessor = doc["accessors"][index]
+def float_attribute_count(doc, index, size, attribute):
+    """Validate the dense float layouts exported by the static Blender pipeline."""
+    kind, width = {"POSITION": ("VEC3", 12), "TEXCOORD_0": ("VEC2", 8)}[attribute]
+    accessor = doc["accessors"][_integer(index)]
     count = _integer(accessor["count"], 1)
-    if accessor["type"] != "VEC3" or accessor["componentType"] != 5126 or "sparse" in accessor:
-        raise ValueError("GLB POSITION 형식 오류")
+    if (accessor["type"] != kind or _integer(accessor["componentType"]) != 5126
+            or "sparse" in accessor or accessor.get("normalized", False) is not False):
+        raise ValueError(f"GLB {attribute} 형식 오류")
     view = doc["bufferViews"][_integer(accessor["bufferView"])]
     offset = _integer(view.get("byteOffset", 0))
     length = _integer(view["byteLength"], 1)
     start = _integer(accessor.get("byteOffset", 0))
-    stride = _integer(view.get("byteStride", 12), 12)
+    stride = _integer(view.get("byteStride", width), width)
     if (_integer(view["buffer"]) != 0 or offset + length > size or offset % 4 or start % 4
-            or stride > 252 or stride % 4 or start + (count - 1) * stride + 12 > length):
-        raise ValueError("GLB POSITION 범위 오류")
+            or stride > 252 or stride % 4 or start + (count - 1) * stride + width > length):
+        raise ValueError(f"GLB {attribute} 범위 오류")
     return count
 
 
@@ -85,7 +88,7 @@ def measured_document(path: Path):
             for row in rows:
                 positions.add(_integer(row["attributes"]["POSITION"]))
             primitives += len(rows)
-        vertices = sum(_position_count(doc, index, used) for index in positions)
+        vertices = sum(float_attribute_count(doc, index, used, "POSITION") for index in positions)
     except (KeyError, TypeError, IndexError) as exc:
         raise ValueError("GLB 메시 또는 POSITION 참조 오류") from exc
     return doc, binary, total, dict(bytes=total, vertices=vertices, primitives=primitives)

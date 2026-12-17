@@ -1,31 +1,37 @@
-"""A static, local-only model and part browser. No network or repository code execution."""
+"""Local model, part and material browser. No network or repository code execution."""
 from base64 import b64encode
 from hashlib import sha256
 from html import escape
+import json
 import os
 from pathlib import Path
 import re
 from urllib.parse import quote
 
+import material_terms
 from records import atomic_text
 
-STATUS = {"accepted": "채택 모델", "verified": "검증 부품", "published": "저장소"}
-KIND = {"model": "모델", "part": "부품"}
+STATUS = {"accepted": "채택 모델", "verified": "검증 부품", "published": "저장소", "registered": "등록 재질"}
+KIND = {"model": "모델", "part": "부품", "material": "재질"}
 CUBE = """<svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor"
  stroke-width="1.8" stroke-linejoin="round"><path d="M16 2 29 9v14l-13 7-13-7V9zM3 9l13 7 13-7M16 16v14"/>
  <path d="M10 5.7 23 12.5v7L10 26.6z" fill="currentColor" stroke="none" opacity=".4"/></svg>"""
 
 
-def _preview(output, value):
-    """Only point to a local PNG. Reject UNC paths before any filesystem access."""
+def _preview(output, value, *, blob=False):
+    """Allow only local PNGs or material objects named by digest. Reject UNC before access."""
     if not value or str(value).startswith(("//", "\\\\")):
         return None
     file = Path(value)
-    if not file.is_absolute() or file.suffix.lower() != ".png":
+    def allowed(p):
+        if blob:
+            return p.parent.name == "images" and re.fullmatch("[0-9a-f]{64}", p.name)
+        return p.suffix.lower() == ".png"
+    if not file.is_absolute() or not allowed(file):
         return None
     try:
         path = file.resolve(strict=True)
-        if str(path).startswith(("//", "\\\\")) or path.suffix.lower() != ".png" or not path.is_file():
+        if str(path).startswith(("//", "\\\\")) or not allowed(path) or not path.is_file():
             return None
         try:
             name = os.path.relpath(path, output.parent)
@@ -56,7 +62,85 @@ def _parameters(values):
             f'<tbody>{rows}</tbody></table>')
 
 
+MAPS = {"base_color": "기본색", "roughness": "거칠기", "normal": "노멀", "metallic": "금속성"}
+CATEGORIES = {"enamel": "에나멜", "ceramic": "세라믹", "metal": "금속", "rubber": "고무"}
+
+
+def _map_buttons(channels):
+    return "".join(f'<button type="button" data-map="{channel}">{label}</button>'
+                   for channel, label in MAPS.items() if channel in channels)
+
+
+def _material(output, row, eager):
+    item, title = escape(row["id"]), escape(row["title"])
+    category = row["category"]
+    group = CATEGORIES.get(category, category)
+    info = row["mapping"]
+    uv = info["kind"] == "model_uv"
+    seam = {"review": "반복 확인 필요", "verified": "반복 검증 완료"}.get(info.get("seams"), "반복 미검증")
+    detail = {
+        "분류": group, "사용 범위": "모델 전용 UV" if uv else "반복 타일 · " + seam,
+        "결 방향": {"u": "가로", "v": "세로", "none": "방향 없음"}.get(info.get("grain"), "미지정"),
+        "실측 평균색": row.get("mean_srgb"), "목표색": row["reference"].get("target_srgb"),
+        "기준 거칠기": row["reference"].get("roughness"), "기준 금속성": row["reference"].get("metallic"),
+        "연결 모델": ", ".join(row["models"]),
+        "재배포": {"unknown": "조건 미확인", "permitted": "허용", "prohibited": "금지"}[row["distribution"]]
+    }
+    maps = {}
+    for channel, image in row["maps"].items():
+        url = _preview(output, row.get("previews", {}).get(channel), blob=True)
+        maps[channel] = dict(url=url, size=image["size"], mb=f'{image["bytes"]/1e6:.2f} MB')
+    first = next(c for c in MAPS if c in maps)
+    url = maps[first]["url"]
+    data = dict(maps=maps, first=first, detail=detail, note=info.get("note", ""), uv=uv, tags=row["tags"])
+    query = material_terms.search_text(row)
+    ids = json.dumps(material_terms.search_ids(row), ensure_ascii=False)
+    color = row.get("mean_srgb") or row["reference"].get("target_srgb") or ""
+    swatch = f'<i style="background:{color}"></i>{color}' if re.fullmatch("#[a-fA-F0-9]{6}", color) else ""
+    badge = "전용 UV" if uv else "반복 확인 필요" if info.get("seams") == "review" else ""
+    src = f'src="{url}"' if url else "hidden"
+    return f"""
+<article class="material" data-query="{escape(query)}" data-ids="{escape(ids)}" data-kind="material" data-source="local"
+ data-status="registered" data-category="{escape(category)}" data-info="{escape(json.dumps(data, ensure_ascii=False))}">
+ <button class="visual" type="button" aria-label="{title} 맵 확대">
+  <img {src} alt="{title} {MAPS[first]}" loading="{'eager' if eager else 'lazy'}" decoding="async">
+  <span class="unavailable" {'hidden' if url else ''}>이미지 확인 필요</span>
+  {f'<span class="flag">{badge}</span>' if badge else ''}
+  <span class="zoom" aria-hidden="true">↗</span>
+ </button>
+ <div class="caption">
+  <div class="meta"><b>{escape(group)}</b><span class="swatch">{swatch}</span></div>
+  <h2>{title}</h2>
+  <div class="key"><code>{item}</code>{_copy(row["id"], "ID 복사")}</div>
+ </div>
+</article>"""
+
+
+def _viewer(channels):
+    buttons = _map_buttons(channels)
+    return f"""
+<div class="channels" hidden><div role="group" aria-label="표시할 맵">{buttons}</div>
+ <span>이미지를 눌러 확대</span></div>
+<dialog aria-labelledby="mapTitle">
+ <div class="inspector">
+  <div class="large"><img alt=""><div class="tiles" hidden></div><span hidden>이미지 확인 필요</span></div>
+  <div class="details">
+   <button type="button" class="close" aria-label="닫기">×</button>
+   <h2 id="mapTitle"></h2><div class="key"><code></code>{_copy("", "ID 복사")}</div>
+   <div class="switch" role="group" aria-label="재질 맵">{buttons}</div>
+   <div class="measure"></div>
+   <div class="repeat" role="group" aria-label="타일 반복">
+    <button data-tile="1">1 × 1</button><button data-tile="2">2 × 2</button><button data-tile="4">4 × 4</button>
+   </div>
+   <dl></dl><div class="note"></div><p class="tags"></p>
+  </div>
+ </div>
+</dialog>"""
+
+
 def _card(output, row, command_prefix, eager):
+    if row["kind"] == "material":
+        return _material(output, row, eager)
     item = escape(row["id"])
     key = row["key"]
     title = escape(row["title"])
@@ -131,16 +215,22 @@ def _select(rows, key, label, labels=None):
             f'<option value="">모든 {label}</option>{options}</select>')
 
 
-def write_page(output: Path, rows: list[dict], *, home=None, script=None):
+def write_page(output: Path, rows: list[dict], *, home=None, script=None, kind=None):
     """Publish one HTML file. Rows come from the local catalog, including verified preview paths."""
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    filters = (_select(rows, "source", "출처") + _select(rows, "status", "상태", STATUS)
-               + _select(rows, "category", "분류"))
+    only = kind == "material"
+    channels = {channel for row in rows if row["kind"] == "material" for channel in row["maps"]}
+    filters = "" if only else _select(rows, "source", "출처") + _select(rows, "status", "상태", STATUS)
+    filters += _select(rows, "category", "분류", CATEGORIES if channels else None)
+    title = "재질 라이브러리" if only else "모델 · 부품 · 재질" if channels else "모델과 부품"
+    placeholder = "재질, 색상, 표면 특성 또는 모델 검색" if only else "이름, 태그 또는 ID 검색"
     tabs = ""
-    for kind, name in {"": "전체", **KIND}.items():
-        count = sum(1 for row in rows if not kind or row["kind"] == kind)
-        tabs += (f'<button data-kind="{kind}" aria-pressed="{str(not kind).lower()}">'
+    for tab, name in ({"": "전체", **KIND} if not kind else {kind:KIND[kind]}).items():
+        count = sum(1 for row in rows if not tab or row["kind"] == tab)
+        if not kind and tab == "material" and not count:
+            continue
+        tabs += (f'<button data-kind="{tab}" aria-pressed="{str(not tab or tab == kind).lower()}">'
                  f'{name} <span>{count:,}</span></button>')
     script_hash = b64encode(sha256(SCRIPT.encode("utf-8")).digest()).decode("ascii")
     prefix = "python scripts/catalog.py"
@@ -155,15 +245,16 @@ def write_page(output: Path, rows: list[dict], *, home=None, script=None):
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none';
  img-src file:; style-src 'unsafe-inline'; script-src 'sha256-{script_hash}'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>모델과 부품 · MeshRecipe</title><style>{STYLE}</style></head>
-<body><main>
+<title>{title} · MeshRecipe</title><style>{STYLE}</style></head>
+<body class="{'solo' if only else ''}"><main>
 <header>{CUBE}<b>MeshRecipe</b><span>카탈로그</span><small>오프라인 목록</small></header>
-<h1>모델과 부품</h1>
+<h1>{title}</h1>
 <div class="tools">
- <input type="search" id="q" placeholder="이름, 부품, 태그 또는 ID 검색" aria-label="목록 검색">
+ <input type="search" id="q" placeholder="{placeholder}" aria-label="목록 검색">
  {filters}<button id="clear">초기화</button>
 </div>
 <nav aria-label="종류">{tabs}<output aria-live="polite">{len(rows):,}개 표시</output></nav>
+{_viewer(channels) if channels else ""}
 <div id="grid">{cards}</div>
 <p class="empty" {"" if not rows else "hidden"}>{empty}</p>
 <div id="message" role="status"></div>
@@ -221,27 +312,160 @@ details p{font-size:13px;margin:0 0 12px;max-height:160px;overflow:auto}summary{
 @media(max-width:690px){#grid{grid-template-columns:minmax(0,1fr)}input{flex-basis:100%}
  header{height:60px}h1{margin:23px 0 14px}.tools{gap:6px}.tools select,#clear{flex:auto;padding:0 6px;font-size:13px}
  nav button{padding:7px 9px}output{font-size:12px}}
+.solo header{height:62px}.solo h1{margin:22px 0 16px;font-size:31px}
+.solo nav{margin:0;justify-content:flex-end}.solo nav button{display:none}
+.solo output{margin-top:17px}.solo .channels{margin-top:-29px;padding-right:94px}
+.solo .channels span{display:none}.channels{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}
+.channels span,.measure{font-size:13px;color:var(--soft)}
+[role=group]{display:flex;gap:3px;flex-wrap:wrap}
+[data-map],[data-tile]{font-size:13px;padding:7px 13px;border:1px solid transparent;background:none}
+[data-map][aria-pressed=true],[data-tile][aria-pressed=true]{background:#d8eae5;border-color:#b9dcd1;color:#005e4d;font-weight:700}
+.material .visual{width:100%;border:0;border-radius:0;padding:0;aspect-ratio:1.88;background:#dfe6e3}
+.material .visual img{object-fit:cover}.material .visual:focus-visible{outline-offset:-4px}
+.material .zoom{top:10px;bottom:auto;right:10px;color:white;line-height:26px;width:26px}
+.caption{padding:15px 17px}.caption h2{font-size:19px;margin:4px 0 8px}
+.caption .meta{font-size:12px}.caption .swatch{display:flex;gap:5px;align-items:center;font:12px Consolas,monospace}
+.swatch i{width:12px;height:12px;border-radius:50%;border:1px solid #0002}
+.caption code{font-size:12px}.caption .copy{padding:3px 7px;font-size:11px}
+.flag{position:absolute;bottom:12px;left:12px;border:1px solid #fff3c6;background:#fff3d8;
+ color:#684714;font-size:12px;padding:3px 8px;font-weight:600;border-radius:5px}
+dialog{border:0;padding:0;max-width:min(1080px,94vw);border-radius:16px;color:inherit;max-height:94vh}
+dialog::backdrop{background:#0a211ee0}.inspector{display:grid;grid-template-columns:minmax(0,1fr) 365px;width:min(1080px,94vw)}
+.large{background:#e5eae8;display:grid;position:relative;place-items:center;aspect-ratio:1;align-self:center}
+.large .tiles{position:absolute;inset:0;margin:auto;background-repeat:repeat}
+.details{padding:28px 24px 20px;background:white;position:relative}
+.details h2{font-size:24px;margin:0 35px 6px 0}.close{position:absolute;right:18px;top:18px;font-size:22px;padding:0 9px}
+.switch{margin:22px 0 8px}.measure{font-family:Consolas,monospace}.repeat{margin-top:10px}
+.details dl{display:grid;grid-template-columns:auto 1fr;gap:7px 12px;border-top:1px solid var(--line);padding-top:16px;font-size:14px}
+dt{color:var(--soft)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.note:not(:empty){background:#fff3d8;padding:12px;color:#684714;font-size:13px;border-radius:6px}
+.details .tags{font-size:13px;color:var(--ink);overflow-wrap:anywhere}
+@media(min-width:1180px){.materials #grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}}
+@media(max-width:780px){.inspector{width:min(94vw,480px);display:block}.details{padding:16px}
+ .close{position:fixed;top:4vh;right:6vw}.channels span{display:none}}
+@media(max-width:520px){.solo .channels{margin:14px 0 12px;padding:0}.solo nav{float:right}
+ [data-map],[data-tile]{padding:6px 8px}.channels{margin-top:12px}
+ .solo output{margin-top:21px}nav{gap:0;row-gap:6px}nav button{font-size:13px;padding:7px 5px}}
 """
 
-SCRIPT = r"""
+MATERIAL_SEARCH = f"""
+const metalWords = {json.dumps(material_terms.METAL_WORDS)};
+const metallicWords = {json.dumps(material_terms.METALLIC_WORDS)};
+""" + r"""
+const norm = s => s.normalize('NFC').toLocaleLowerCase('ko');
+const tokens = s => s.match(/[\p{L}\p{N}]+/gu) || [];
+function matchTerm(t,words){
+  if(/^[0-9]+$/.test(t)) return words.includes(t);
+  const prefix=/^[a-z0-9]+$/.test(t), metal=metalWords.includes(t);
+  return words.some(w => !(metal && metallicWords.includes(w)) && (prefix ? w.startsWith(t) : w.includes(t)));
+}
+function materialFilter(query){
+  if(/^material\/[a-z0-9가-힣-]+-v[0-9]{3,}$/.test(query)) return (_,ids) => ids.includes(query);
+  const chunks = query.match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu) || [];
+  const codes = chunks.filter(s => s.includes('-') && /[0-9]$/.test(s));
+  const terms = tokens(query).slice(0,48);
+  return (words,ids) => codes.every(code => ids.includes(code)) && terms.every(t => matchTerm(t,words));
+}
+"""
+
+SCRIPT = MATERIAL_SEARCH + r"""
 const $ = s => document.querySelector(s), all = s => Array.from(document.querySelectorAll(s));
 const search = $('#q'), tabs = all('nav button'), filters = all('select');
-const norm = s => s.normalize('NFC').toLocaleLowerCase('ko');
-const cards = all('article').map(node => [node, norm(node.dataset.query)]);
+const cards = all('article').map(node => {
+  const text = norm(node.dataset.query);
+  return node.dataset.kind==='material' ? [node,tokens(text),JSON.parse(node.dataset.ids)] : [node,text];
+});
+const panel=$('dialog'), strip=$('.channels'), channelButtons=all('.channels button');
+const materials=all('article.material').map(card=>[card,JSON.parse(card.dataset.info)]);
+let channel, shown, selected, repeat=1;
+function selectMap(name){
+  channel=name;
+  for(const button of channelButtons) button.setAttribute('aria-pressed',String(button.dataset.map===name));
+  for(const [card,info] of materials){
+    const active=name || info.first, row=info.maps[active];
+    const img=card.querySelector('img'), msg=card.querySelector('.unavailable');
+    img.hidden=!row?.url;
+    msg.hidden=!!row?.url;
+    msg.textContent=row?'이미지 확인 필요':'이 맵은 등록되지 않았어요';
+    if(row?.url){
+      img.alt=card.querySelector('h2').textContent+' '+channelButtons.find(b=>b.dataset.map===active).textContent;
+      img.setAttribute('src',row.url);
+    }else img.removeAttribute('src');
+  }
+}
+function draw(){
+  const row=shown.maps[selected], image=$('.large img'), tiles=$('.tiles');
+  image.hidden=!row.url || repeat!==1;
+  tiles.hidden=!row.url || repeat===1;
+  $('.large span').hidden=!!row.url;
+  if(row.url){
+    image.setAttribute('src',row.url);
+    tiles.style.backgroundImage='url("'+row.url+'")';
+  }else{
+    image.removeAttribute('src');
+    tiles.style.backgroundImage='none';
+  }
+  const [width,height]=row.size, longest=Math.max(width,height);
+  tiles.style.width=(100*width/longest)+'%';
+  tiles.style.height=(100*height/longest)+'%';
+  tiles.style.backgroundSize=(100/repeat)+'% '+(100/repeat)+'%';
+  $('.measure').textContent=row.size.join(' × ')+' px  ·  '+row.mb;
+  for(const b of all('.switch button')){
+    b.hidden=!shown.maps[b.dataset.map];
+    b.setAttribute('aria-pressed',String(b.dataset.map===selected));
+    if(b.dataset.map===selected) image.alt=$('#mapTitle').textContent+' '+b.textContent;
+  }
+  $('.repeat').hidden=shown.uv || !row.url;
+  for(const b of all('[data-tile]')) b.setAttribute('aria-pressed',String(Number(b.dataset.tile)===repeat));
+}
+if(panel){
+  for(const b of channelButtons) b.onclick=()=>selectMap(b.dataset.map);
+  for(const b of all('.switch button')) b.onclick=()=>{selected=b.dataset.map;draw()};
+  for(const b of all('[data-tile]')) b.onclick=()=>{repeat=Number(b.dataset.tile);draw()};
+  $('.close').onclick=()=>panel.close();
+  panel.onclick=e=>{if(e.target===panel) panel.close()};
+  for(const [card,info] of materials){
+    card.querySelector('.visual').onclick=()=>{
+      shown=info;selected=info.maps[channel]?channel:info.first;repeat=1;
+      $('#mapTitle').textContent=card.querySelector('h2').textContent;
+      const id=card.querySelector('code').textContent;
+      $('.details code').textContent=id;
+      $('.details .copy').dataset.copy=id;
+      $('.details .copy span').textContent='ID 복사';
+      const list=$('.details dl');list.replaceChildren();
+      for(const [field,value] of Object.entries(info.detail)){
+        if(value==null || value==='') continue;
+        const dt=document.createElement('dt'),dd=document.createElement('dd');
+        dt.textContent=field;dd.textContent=value;list.append(dt,dd);
+      }
+      $('.note').textContent=info.note;
+      $('.details .tags').textContent=info.tags.map(t=>'#'+t).join('  ');
+      draw();panel.showModal();panel.scrollTop=0;
+    };
+  }
+}
 function update(){
-  const words = norm(search.value).split(/\s+/).filter(Boolean);
+  const query = norm(search.value.trim()), words = query.split(/\s+/).filter(Boolean);
+  const matches = materialFilter(query);
   const kind = $('nav [aria-pressed=true]').dataset.kind;
+  document.body.classList.toggle('materials',kind==='material');
+  if(strip) strip.hidden=kind!=='material';
   let count = 0;
-  for(const [node,text] of cards){
+  for(const [node,text,ids] of cards){
     node.hidden = (kind && node.dataset.kind !== kind)
       || filters.some(f => f.value && f.value !== node.dataset[f.dataset.field])
-      || !words.every(w => text.includes(w));
+      || !(ids ? matches(text,ids) : words.every(w => text.includes(w)));
     if(!node.hidden) count++;
   }
   $('output').textContent = count.toLocaleString('ko') + '개 표시';
   $('.empty').hidden = count > 0;
 }
 function pick(button){
+  if(panel){
+    // Only the material tab has channel controls. In the mixed list show each card's own first map.
+    const initial=button.dataset.kind==='material' ? channelButtons[0].dataset.map : null;
+    if(channel!==initial) selectMap(initial);
+  }
   for(const tab of tabs) tab.setAttribute('aria-pressed',String(tab === button));
   update();
 }
@@ -258,7 +482,8 @@ document.addEventListener('click',async e => {
   if(!text) return;
   try{
     await navigator.clipboard.writeText(text);
-    $('#message').textContent = '클립보드에 복사했습니다.';
+    if(panel?.open) button.querySelector('span').textContent='복사됨';
+    else $('#message').textContent = '클립보드에 복사했습니다.';
   }catch{
     const selection = window.getSelection(), range = document.createRange();
     range.selectNodeContents(button.parentElement.querySelector('code'));
@@ -267,5 +492,5 @@ document.addEventListener('click',async e => {
   }
   clearTimeout(timer);timer=setTimeout(() => $('#message').textContent='',2300);
 });
-update();
+pick(tabs.find(button=>button.dataset.kind===location.hash.slice(1)) || tabs[0]);
 """

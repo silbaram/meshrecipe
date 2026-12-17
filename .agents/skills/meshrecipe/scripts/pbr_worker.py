@@ -73,7 +73,9 @@ def open_static(blend):
     return review.material_snapshot()
 
 
-def prepare(args, plans, out):
+def prepare(args, plans, out, model_uv=None):
+    if model_uv:
+        texture.check_model_uv(model_uv, digest(args.blend), args.uv)
     expected = open_static(args.blend)
     missing = plans.keys() - expected["values"].keys()
     if missing:
@@ -91,7 +93,8 @@ def prepare(args, plans, out):
     frame, risks = review.framing(args, source)
     if risks:
         raise ValueError(f"카메라가 잘릴 수 있습니다  {risks}")
-    uv = pbr_uv.unwrap(scene.objects, mode=args.uv)
+    required = texture.required_layers(model_uv, expected["bindings"])
+    uv = pbr_uv.unwrap(scene.objects, mode=args.uv, required=required)
     corners = pbr_check.corners(scene)
     mats = {name: bpy.data.materials[name] for name in expected["values"]}
     maps_dir = out / "maps"
@@ -144,8 +147,8 @@ def main():
     out = args.out
     if not bpy.app.background or any(file.name != "build.log" for file in out.iterdir()):
         raise ValueError("새 출력 폴더에서 job.py texture를 실행하세요.")
-    plans = texture.recipes(args.manifest)
-    source, geo, faces, expected, uv, corners, hashes, frame, sizes = prepare(args, plans, out)
+    plans, model_uv = texture.read_plan(args.manifest)
+    source, geo, faces, expected, uv, corners, hashes, frame, sizes = prepare(args, plans, out, model_uv)
     review.open_blend(out / "model.blend")
     scene = bpy.context.scene
     _, blend_error, saved = verify_scene(scene, source, geo, faces, corners, hashes)

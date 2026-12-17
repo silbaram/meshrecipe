@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 
 import budget
 import material_check
+import material_suggest
 import targets
 from records import SKILL, SCRIPTS, copy, digest, read, require_unused, staged_output, write
 import texture
@@ -23,7 +24,8 @@ def arguments(commands):
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--blend", type=Path, help="단색 모델 또는 UV 전용 사본")
     src.add_argument("--job", type=Path, help="검수 후 채택한 작업 폴더")
-    p.add_argument("--provider", choices=CHOICES, help="생략하면 선택지와 재질만 출력")
+    p.add_argument("--provider", choices=CHOICES, help="생략하면 재질 목록과 재사용 후보 출력")
+    p.add_argument("--no-suggest", action="store_true", help="로컬 재질 추천 생략")
     p.add_argument("--brief", type=Path, help="적용할 재질 이름별 표면 묘사를 담은 JSON")
     texture.purpose_args(p)
     p.add_argument("--size", type=int, choices=(1024, 2048, 4096), help="생성 요청 타일 크기. 기본은 용도 또는 2048")
@@ -61,7 +63,8 @@ def inspect_source(args, blender_exe, invoke):
         job = args.job.resolve(strict=True)
         spec, _, audit, _ = budget.selected(job)
         material_check.require(audit)
-        return spec["title"], digest(job / "final/model.blend"), inventory(audit["materials"]["source"])
+        rows = inventory(audit["materials"]["source"])
+        return spec["title"], digest(job / "final/model.blend"), rows, spec.get("fresh", False)
     blend = args.blend.resolve(strict=True)
     if not blend.is_file() or blend.suffix.lower() != ".blend":
         raise ValueError("단색 .blend를 지정하세요.")
@@ -72,7 +75,7 @@ def inspect_source(args, blender_exe, invoke):
         invoke(blender_exe(), SCRIPTS / "material_scan.py", [blend, snap], folder, folder / "scan.log")
         if digest(blend) != before:
             raise ValueError("검사 중 모델이 변경되었습니다.")
-        return blend.stem, before, inventory(read(snap))
+        return blend.stem, before, inventory(read(snap)), False
 
 
 def json_file(path):
@@ -162,19 +165,42 @@ def prepare(args, title, sha, rows):
     print(out / ("prompts.html" if web else "files.txt"))
 
 
+def announce(audit):
+    """Reuse the accepted audit. Keep the model receipt and all provider packs independent."""
+    check = audit.get("materials") or {}
+    if not check.get("passed") or not check.get("source"):
+        return
+    try:
+        rows = inventory(check["source"])
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return
+    suggestions = material_suggest.optional((row, "") for row in rows)
+    if suggestions:
+        good = [s["candidates"][0]["id"] for s in suggestions.values() if s["status"] == "recommend"]
+        review = sum(s["status"] == "review" for s in suggestions.values())
+        examples = ", ".join(list(dict.fromkeys(good))[:3])
+        print(f"재질 추천 {len(good)}개 · 검토 {review}개 · 미적용", examples)
+
+
 def run(args, blender_exe, invoke):
-    if args.provider in FILES:
-        if not args.out:
-            raise ValueError("프롬프트 또는 파일 수신용 새 폴더를 --out으로 지정하세요.")
-        return prepare(args, *inspect_source(args, blender_exe, invoke))
-    if args.out or args.brief:
-        raise ValueError("--out과 --brief는 웹 생성 또는 파일 수신 방식에만 사용하세요.")
+    if args.provider in FILES and not args.out:
+        raise ValueError("프롬프트 또는 파일 수신용 새 폴더를 --out으로 지정하세요.")
+    if args.out and args.provider not in FILES:
+        raise ValueError("--out은 웹 생성 또는 파일 수신 방식에만 사용하세요.")
     if args.provider in ("skip", "blender"):
+        if args.brief:
+            raise ValueError("재질 조회 또는 파일 준비 시에만 --brief를 사용하세요.")
         print(CHOICES[args.provider], " / 기존 모델 유지" if args.provider == "skip"
               else " / Blender에서 색상·금속성·거칠기를 확인하고 요청한 변경만 별도 사본에 적용하세요.")
         return
-    title, _, rows = inspect_source(args, blender_exe, invoke)
-    print(json.dumps(dict(title=title, choices=CHOICES, materials=rows), ensure_ascii=False, indent=2))
+    title, sha, rows, fresh = inspect_source(args, blender_exe, invoke)
+    if args.provider in FILES:
+        return prepare(args, title, sha, rows)
+    report = dict(title=title, choices=CHOICES, materials=rows)
+    slots = list(select(rows, args.brief)) if args.brief else [(r, "") for r in rows]
+    if not (fresh or getattr(args, "no_suggest", False)):
+        report["suggestions"] = material_suggest.optional(slots)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
 def receive(pack, sha, folder, *, options=None):

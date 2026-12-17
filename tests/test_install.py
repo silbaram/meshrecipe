@@ -135,6 +135,42 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(meta["matches"], [])
         self.assertFalse((self.skill / "library").exists())
 
+    def test_material_result_survives_legacy_windows_pipe(self):
+        self.env["PYTHONIOENCODING"] = "cp949"
+        home = self.workspace / "재질·도장🟠"
+        result = json.loads(self.cli("material_library.py", "--home", home, "verify"))
+        self.assertEqual(Path(result["root"]), home / "materials")
+
+    def test_material_commands_in_standalone_install(self):
+        self.assertIn("--apply", self.cli("material_sync.py", "push", "--help"))
+        if __package__:
+            from .test_material_format import DOC, PNG
+        else:
+            from test_material_format import DOC, PNG
+        src = self.workspace / "도장"
+        (src/"src").mkdir(parents=True)
+        (src/"src/base.png").write_bytes(PNG)
+        (src/"r.png").write_bytes(PNG)
+        (src/"manifest.json").write_text(json.dumps(DOC), encoding="utf-8")
+        def material(*args):
+            return json.loads(self.cli("material_library.py", *args))
+        self.assertEqual(material("register", src)["added_images"], 1)
+        self.assertEqual(material("revise", src)["registered"], [])
+        self.assertEqual(material("versions", "paint"), ["paint-v001"])
+        self.assertEqual(Path(material("verify")["root"]), self.home/".meshrecipe/materials")
+        out = self.workspace / "사본"
+        material("restore", "paint-v001", "--out", out)
+        self.assertEqual((out/"src/base.png").read_bytes(), PNG)
+        rows = json.loads(self.cli("catalog.py", "search", "도장", "--kind", "material"))
+        self.assertEqual([row["id"] for row in rows], ["paint-v001"])
+        self.assertEqual(rows[0]["previews"]["base_color"], rows[0]["previews"]["roughness"])
+        gallery = self.workspace / "재질.html"
+        self.cli("catalog.py", "browse", "--kind", "material", "--out", gallery)
+        page = gallery.read_text(encoding="utf-8")
+        self.assertIn("material/paint-v001", page)
+        self.assertIn('data-map="roughness"', page)
+        self.assertFalse((self.skill / "materials").exists())
+
     def test_prior_user_data_is_still_visible(self):
         previous = self.home / ".blender-fourview" / "library"
         previous.mkdir(parents=True)

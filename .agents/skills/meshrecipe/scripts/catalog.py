@@ -11,14 +11,17 @@ import sqlite3
 import sys
 import tempfile
 import time
+import unicodedata
 
 import glb_stats
 import library
+import material_catalog
+import material_terms
 import part_groups
 import parts
 import sources
 import suggestions
-from records import SCRIPTS, copy, data_home, digest, file_in, read, verify, write
+from records import SCRIPTS, copy, data_home, digest, file_in, print_json, read, verify, write
 
 GROUPS = ("바퀴 타이어 wheel wheels tire tyre", "걸쇠 래치 latch latches clasp 잠금쇠",
           "트레드 패턴 tread treads", "림 rim 휠", "로봇 robot", "산업용 industrial",
@@ -40,6 +43,7 @@ def tokens(text):
 
 
 def metadata(home, root):
+    yield from material_catalog.rows(home)
     for m in library.entries(root):
         yield dict(id=m["id"], kind="model", title=m["title"], category=m.get("route", "model"),
                    tags=m["tags"], parts=m["parts"], description=m["description"],
@@ -71,10 +75,13 @@ def metadata(home, root):
 
 
 def fingerprint(home, root):
-    sig = sha256(b"catalog-v5\0" + str(root.resolve()).encode())
+    sig = sha256(b"catalog-v8\0" + str(root.resolve()).encode())
     for directory, pattern in ((root / "items", "*-v*/manifest.json"),
                                (home / "parts", "*-v*/state.json"), (home / "parts", "*-v*/manifest.json"),
-                               (home / "sources", "*.json")):
+                               (home / "sources", "*.json"),
+                               (home / "materials", "[0-9]*/receipt.*"),
+                               (home / "materials", "[0-9]*/items/*/manifest.json"),
+                               (home / "materials", "[0-9]*/bindings/*.json")):
         for p in sorted(directory.glob(pattern)):
             stat = p.stat()
             sig.update(str((p, stat.st_size, stat.st_mtime_ns)).encode())
@@ -112,12 +119,16 @@ def index(home, root, force=False):
                     raise
                 fts = False
             for m in metadata(home, root):
-                m["key"] = m["source"] + ":" + m["id"]
-                split(m["key"])
-                text = " ".join([m["id"], m["title"], m["category"], *m["tags"], m["description"],
-                                 *m["parts"], *m.get("components", []), *m.get("parameters", {})]).casefold()
-                hints = suggestions.index_terms(text, m)
-                category = part_groups.category(m["category"]) if m["kind"] == "part" else None
+                if m["kind"] == "material":
+                    text = material_terms.search_text(m).casefold()
+                    category, hints = part_groups.normalized(m["category"]), ""
+                else:
+                    text = " ".join([m["id"], m["title"], m["category"], *m["tags"], m["description"],
+                                     *m["parts"], *m.get("components", []), *m.get("parameters", {})]).casefold()
+                    m["key"] = m["source"] + ":" + m["id"]
+                    split(m["key"])
+                    hints = suggestions.index_terms(text, m)
+                    category = part_groups.category(m["category"]) if m["kind"] == "part" else None
                 db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?)",
                            (m["key"], m["source"], m["kind"], text, hints, json.dumps(m, ensure_ascii=False),
                             category, part_groups.design(m)))
@@ -160,21 +171,34 @@ def compatible(m, params):
 
 
 def search(home, root, query="", *, source=None, kind=None, limit=8, params=None, key=None, partial=False,
-           exclude_local_models=False, category=None):
-    """Rank metadata. Never infer that an image matches or that downloaded code is safe."""
+           exclude_local_models=False, category=None, previews=True, materials=None, cache=None):
+    """Rank metadata. Never infer that an image matches or that downloaded code is safe.
+
+    Pass a fresh material library and cache only to share this query's checks.
+    """
     if limit is not None and not 1 <= limit <= 500:
         raise ValueError("결과 수는 1~500 사이여야 합니다.")
     if key is None and ":" in query and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}:[a-z0-9가-힣-]+", query):
         key = query
         query = ""
+    query = unicodedata.normalize("NFC", query)
+    candidate = query.strip().casefold()
+    if key is None and candidate.startswith(material_catalog.PREFIX) and sources.ID.fullmatch(candidate.split("/", 1)[1]):
+        key, query = candidate, ""
     terms = list(dict.fromkeys(tokens(query)))
+    identifiers = material_terms.identifiers(query)
     groups = [WORDS.get(t, [t]) for t in terms]
     words = sorted({t for g in groups for t in g})
     path = index(home, root)
     clauses, bindings = [], []
     if category is not None:
-        clauses.append("category=?")
-        bindings.append(part_groups.category(category))
+        if kind == "material":
+            clauses.append("category=?")
+            category = part_groups.normalized(category)
+            bindings.append(category)
+        else:
+            clauses.append("kind='part' AND category=?")
+            bindings.append(part_groups.category(category))
     if exclude_local_models:
         clauses.append("source != 'local'")
     for col, val in (("key", key), ("source", source), ("kind", kind)):
@@ -192,31 +216,73 @@ def search(home, root, query="", *, source=None, kind=None, limit=8, params=None
                 tests.append("rowid IN (SELECT rowid FROM terms WHERE body MATCH ?)")
                 bindings.append(" OR ".join(f'"{w}"*' for w in words))
             clauses.append("(" + " OR ".join(tests) + ")")
-        sql = "SELECT body,data FROM items" + (" WHERE " + " AND ".join(clauses) if clauses else "")
+        sql = "SELECT key,kind,body,data FROM items" + (" WHERE " + " AND ".join(clauses) if clauses else "")
         result = []
-        for body, raw in db.execute(sql, bindings):
-            m = json.loads(raw)
+        if cache is None:
+            cache = {}
+        for item_key, item_kind, body, raw in db.execute(sql, bindings):
+            if item_kind == "material":
+                # SQLite only shortlists candidates. A model number must belong to one
+                # registered binding, never a combination of unrelated metadata fields.
+                try:
+                    materials = materials or material_catalog.Library(home)
+                    m = material_catalog.checked_row(materials, item_key, json.loads(raw), cache)
+                except material_catalog.ERRORS as err:
+                    print(f"재질 색인 제외  {item_key}  {err}", file=sys.stderr)
+                    continue
+                if category is not None and part_groups.normalized(m["category"]) != category:
+                    continue
+                if exclude_local_models or (source and m["source"] != source):
+                    continue
+                if identifiers and not identifiers.issubset(material_terms.search_ids(m)):
+                    continue
+            else:
+                m = json.loads(raw)
+                if m["kind"] != item_kind or m["key"] != item_key:
+                    continue
             if not compatible(m, params):
                 continue
+            if not terms:
+                m.update(score=0, matched=[])
+                result.append(m)
+                continue
             title = " ".join([m["id"], m["title"], m["category"], *m["tags"]]).casefold()
-            matches = [t for t, g in zip(terms, groups) if any(w in body for w in g)]
-            score = sum(4 + 3 * any(w in title for w in WORDS.get(t, [t])) + (t in title)
-                        for t in matches)
+            if m["kind"] == "material":
+                fields = re.findall(r"[^\W_]+", material_terms.search_text(m).casefold())
+                labels = re.findall(r"[^\W_]+", title)
+                matches = [t for t in terms if material_terms.match(t, fields)]
+                if not matches:
+                    continue
+                score = sum(4 + 4 * material_terms.match(t, labels) for t in matches)
+            else:
+                matches = [t for t, g in zip(terms, groups) if any(w in body for w in g)]
+                score = sum(4 + 3 * any(w in title for w in WORDS.get(t, [t])) + (t in title)
+                            for t in matches)
             if not key and len(terms) > 1 and len(terms) != len(matches) and not partial:
                 continue
-            if terms and query.strip().casefold() in (m["id"], m["title"].casefold(), m["key"]):
+            if candidate in (m["id"], m["title"].casefold(), m["key"]):
                 score += 1000
             m.update(score=score, matched=matches)
             result.append(m)
-    result.sort(key=lambda m: (-m["score"], m["source"] not in LOCAL, m["key"]))
-    return with_previews(home, root, result[:limit])
+    result.sort(key=lambda m: (-m["score"], m["source"] not in LOCAL, *material_catalog.sort_key(m)))
+    page = result[:limit]
+    return with_previews(home, root, page, materials=materials, cache=cache) if previews else page
 
 
-def with_previews(home, root, result):
+def with_previews(home, root, result, *, materials=None, cache=None):
+    if cache is None:
+        cache = {}
     for m in result:
         try:
-            m["preview_path"] = preview(home, root, m)
-        except (ValueError, OSError) as err:
+            if m["kind"] == "material":
+                m["previews"] = {}
+                materials = materials or material_catalog.Library(home)
+                paths = material_catalog.previews(materials, m, cache=cache)
+                m["previews"] = paths
+                m["preview_path"] = paths.get("base_color") if "base_color" in m["maps"] else next(iter(paths.values()), None)
+            else:
+                m["preview_path"] = preview(home, root, m)
+        except material_catalog.ERRORS as err:
             # An unusable thumbnail must neither be displayed nor hide unrelated hits.
             print(f"미리보기 제외  {m['key']}  {err}", file=sys.stderr)
             m["preview_path"] = None
@@ -231,7 +297,8 @@ def suggest(home, root, query, *, source=None, kind="part", params=None, exclude
     terms = sorted(plan[0] | plan[1])
     if not terms:
         return []
-    conditions, args = [], []
+    # Only models and parts participate in automatic geometry suggestions.
+    conditions, args = ["kind IN ('model','part')"], []
     if category is not None:
         conditions.append("category=?")
         args.append(part_groups.category(category))
@@ -412,10 +479,11 @@ def main():
     for mode in ("search", "suggest"):
         q = sub.add_parser(mode)
         q.add_argument("query", nargs="?", default="")
-        q.add_argument("--kind", choices=["model", "part"], default="part" if mode == "suggest" else None)
+        choices = ["model", "part"] if mode == "suggest" else ["model", "part", "material"]
+        q.add_argument("--kind", choices=choices, default="part" if mode == "suggest" else None)
         q.add_argument("--source")
         q.add_argument("--param", action="append", default=[])
-        q.add_argument("--category", type=part_groups.category, help="부품 분류를 지정 (예: hinge 또는 경첩)")
+        q.add_argument("--category", help="부품 분류 또는 --kind material의 재질 분류")
         if mode == "suggest":
             q.add_argument("--variants", action="store_true", help="같은 설계의 규격도 각각 표시")
             q.add_argument("--next", action="store_true", help="같은 조건에서 추가 후보 4~8위만 확인")
@@ -423,6 +491,7 @@ def main():
             q.add_argument("--limit", type=int, default=8)
             q.add_argument("--partial", action="store_true")
     q = sub.add_parser("browse")
+    q.add_argument("--kind", choices=["model", "part", "material"])
     q.add_argument("--out", type=Path, required=True)
     for cmd in ("show", "fetch", "function", "rebuild"):
         q = sub.add_parser(cmd)
@@ -438,7 +507,7 @@ def main():
             q.add_argument("--reviewed", action="store_true")
     a = parser.parse_args()
     if getattr(a, "category", None) and a.kind == "model":
-        parser.error("--category는 부품 검색에만 사용할 수 있습니다.")
+        parser.error("--category는 부품과 재질 검색에 사용할 수 있습니다.")
     home = a.home.expanduser().resolve()
     root = (a.library or home / "library").resolve()
     if a.cmd == "sync":
@@ -473,14 +542,15 @@ def main():
         import catalog_browser
         if a.out.suffix.lower() != ".html":
             raise ValueError("목록을 저장할 .html 경로를 지정하세요.")
-        catalog_browser.write_page(a.out.resolve(), search(home, root, limit=None),
-                                   home=home, script=SCRIPTS / "catalog.py")
+        catalog_browser.write_page(a.out.resolve(), search(home, root, limit=None, kind=a.kind),
+                                   home=home, script=SCRIPTS / "catalog.py", kind=a.kind)
         result = str(a.out.resolve())
     elif a.cmd == "search":
         rows = search(home, root, a.query, source=a.source, kind=a.kind, limit=a.limit, params=filters(a.param),
                       partial=a.partial, category=a.category)
-        result = [{k: m[k] for k in ("key", "kind", "title", "matched", "status", "revision", "preview_path")}
-                  for m in rows]
+        fields = ("key", "kind", "title", "matched", "status", "revision", "preview_path")
+        extra = ("id", "category", "mean_srgb", "mapping", "models", "previews")
+        result = [{k:m[k] for k in (fields + extra if m["kind"] == "material" else fields)} for m in rows]
     elif a.cmd == "suggest":
         rows = suggest(home, root, a.query, source=a.source, kind=a.kind, params=filters(a.param),
                        category=a.category, variants=a.variants)
@@ -511,7 +581,7 @@ def main():
                     return
             raise ValueError("함수 목록  " + ", ".join(f.name for f in functions))
         result = dict(key=a.key, revision=m["revision"], path=str(path / "angle.png" if a.preview_only else path))
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print_json(result)
 
 
 if __name__ == "__main__":

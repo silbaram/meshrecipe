@@ -105,6 +105,12 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 웹 방식을 고르면 실제 재질별로 색상과 대상 부품, 복사할 문구와 파일명을 담은 오프라인 HTML을 만듭니다. 사용자가 돌려준 기본색 이미지는 별도 모델에 적용하고 GLB를 다시 읽어 검사합니다. 외부 서비스에 파일을 보내거나 API를 호출하지 않습니다. [프롬프트 작성과 이미지 적용](.agents/skills/meshrecipe/references/material-plan.md)
 
+## 재질 라이브러리와 GitHub
+
+> $meshrecipe silbaram/meshrecipe-models와 이 PC에 있는 재질 버전을 비교해 줘. 아직 업로드하지 마.
+
+등록한 재질을 검색하고 원본이나 모델에 썼던 조합을 복원할 수 있습니다. 다른 PC에서는 원하는 버전 또는 조합만 받습니다. GitHub에 올릴 때는 원본 이미지와 생성 문구의 포함 여부, 재배포 조건, 추가 용량을 먼저 확인합니다. [재질 등록·복원과 동기화](.agents/skills/meshrecipe/references/material-library.md)
+
 ## UV 전개와 PBR 맵
 
 > $meshrecipe 이 상자 원본에 UV를 펼치고, 첨부한 금속 재질 맵을 보호대에만 적용해 줘. GLB를 다시 불러와 같은 조명으로 비교해 줘.

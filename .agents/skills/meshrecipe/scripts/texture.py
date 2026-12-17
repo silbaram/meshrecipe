@@ -1,13 +1,14 @@
 """Opt-in PBR derivation. Keep texture-free job receipts and the source untouched."""
 from hashlib import sha256
 import json
+import re
 import struct
 from pathlib import Path, PureWindowsPath
 
 import budget
 import glb_stats
 import targets
-from records import SCRIPTS, STAGES, checked_spec, digest, read, require_unused, staged_output, write
+from records import SCRIPTS, STAGES, checked_spec, digest, read, require_unused, staged_output, verify, write
 
 MAPS = ("base_color", "roughness", "metallic", "normal")
 
@@ -22,13 +23,26 @@ def unique(pairs):
 
 
 def recipes(path):
+    """Return only the files for inventory checks. Application uses the complete plan."""
+    return read_plan(path)[0]
+
+
+def read_plan(path):
     if path is None:
-        return {}
+        return {}, None
     path = path.resolve(strict=True)
     raw = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
-    if (not isinstance(raw, dict) or set(raw) != {"materials"}
-            or not isinstance(raw["materials"], dict) or not raw["materials"]):
+    if (not isinstance(raw, dict) or raw.keys() - {"materials", "model_uv"}
+            or not isinstance(raw.get("materials"), dict) or not raw["materials"]):
         raise ValueError("materials에 재질 이름별 맵을 하나 이상 지정하세요.")
+    uv = raw.get("model_uv")
+    if "model_uv" in raw:
+        if (not isinstance(uv, dict) or set(uv) != {"source_sha256", "slots"}
+                or not isinstance(uv["source_sha256"], str) or not re.fullmatch("[0-9a-f]{64}", uv["source_sha256"])
+                or not isinstance(uv["slots"], dict) or not uv["slots"]
+                or uv["slots"].keys() - raw["materials"].keys()
+                or any(not isinstance(name, str) or not name.strip() for name in uv["slots"].values())):
+            raise ValueError("전용 UV의 모델 해시와 재질별 UV 이름을 확인하세요.")
     for name, group in raw["materials"].items():
         if not name.strip() or not isinstance(group, dict) or not group or set(group).difference(MAPS):
             raise ValueError(f"재질 이름 또는 맵 종류 오류  {name!r}  {MAPS}")
@@ -41,20 +55,54 @@ def recipes(path):
                     or file.suffix.lower() not in {".png", ".jpg", ".jpeg"}):
                 raise ValueError(f"로컬 PNG 또는 JPEG 파일을 확인하세요  {name} / {rel}")
             group[channel] = file
-    return raw["materials"]
+    return raw["materials"], uv
+
+
+def check_model_uv(uv, source_sha, mode):
+    if uv and uv["source_sha256"] != source_sha:
+        raise ValueError("전용 UV에 등록된 모델과 실제 적용 대상이 다릅니다.")
+    if uv and mode == "replace":
+        raise ValueError("전용 UV가 지정된 재질에는 --uv replace를 사용할 수 없습니다.")
+
+
+def required_layers(uv, bindings):
+    """A derived mesh exports one UV set. Resolve requirements from faces actually in use."""
+    if not uv:
+        return {}
+    slots, required, found = uv["slots"], {}, set()
+    for obj, counts in bindings.items():
+        used = {slot for slot, count in counts.items() if count and slot in slots}
+        layers = {slots[slot] for slot in used}
+        if len(layers) > 1:
+            raise ValueError(f"{obj} 메시에서 서로 다른 전용 UV를 요청했습니다  {sorted(layers)}")
+        if layers:
+            required[obj] = layers.pop()
+            found.update(used)
+    if slots.keys() - found:
+        raise ValueError(f"전용 UV를 사용할 재질이 없습니다  {sorted(slots.keys() - found)}")
+    return required
 
 
 def inspect_glb(path, expected, sizes=None):
     """Verify texture bindings and original encoded bytes inside the GLB, without external URIs."""
+    try:
+        return _inspect_maps(path, expected, sizes)
+    except (IndexError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("GLB 이미지 또는 UV 참조 오류") from exc
+
+
+def _inspect_maps(path, expected, sizes):
     doc, binary, size, stats = glb_stats.measured_document(path)
+    used = doc["buffers"][0]["byteLength"]
+    integer = glb_stats._integer
     signatures, assigned, dimensions = {}, {}, {}
     with path.open("rb") as stream:
         for i, img in enumerate(doc.get("images", [])):
             if "uri" in img or img.get("mimeType") != "image/png":
                 raise ValueError("GLB에는 내장 PNG만 허용합니다.")
-            view = doc["bufferViews"][img["bufferView"]]
-            pos, length = view.get("byteOffset", 0), view["byteLength"]
-            if view["buffer"] != 0 or pos < 0 or length < 1 or pos + length > binary:
+            view = doc["bufferViews"][integer(img["bufferView"])]
+            pos, length = integer(view.get("byteOffset", 0)), integer(view["byteLength"], 1)
+            if integer(view["buffer"]) != 0 or pos + length > used:
                 raise ValueError("GLB 이미지 범위 오류")
             stream.seek(size - binary + pos)
             data = stream.read(length)
@@ -70,16 +118,17 @@ def inspect_glb(path, expected, sizes=None):
                          ("normal", mat.get("normalTexture"))):
             if ref is None:
                 continue
-            if ref.get("texCoord", 0) != 0 or ref.get("extensions") or ref.get("scale", 1) != 1:
+            if integer(ref.get("texCoord", 0)) != 0 or ref.get("extensions") or ref.get("scale", 1) != 1:
                 raise ValueError(f"GLB 텍스처 좌표 또는 배율 오류  {mat['name']} / {key}")
-            texture = doc["textures"][ref["index"]]
+            texture = doc["textures"][integer(ref["index"])]
+            source = integer(texture["source"])
             if sizes is not None:
                 entry = sizes[mat["name"]][key]
-                actual = dimensions[texture["source"]]
+                actual = dimensions[source]
                 if (actual != entry["after"] or any(x > y for x, y in zip(actual, entry["before"]))
                         or (entry["limit"] and max(actual) > entry["limit"])):
                     raise ValueError(f"내장 이미지 해상도 불일치  {mat['name']} / {key}")
-            assigned.setdefault(mat["name"], {})[key] = signatures[texture["source"]]
+            assigned.setdefault(mat["name"], {})[key] = signatures[source]
     if assigned != expected:
         raise ValueError("GLB 재질별 이미지 연결 또는 내장 이미지 해시 불일치")
     for mesh in doc["meshes"]:
@@ -87,9 +136,8 @@ def inspect_glb(path, expected, sizes=None):
             attrs = row["attributes"]
             if "TEXCOORD_0" not in attrs:
                 raise ValueError("GLB TEXCOORD_0 누락")
-            uv = doc["accessors"][attrs["TEXCOORD_0"]]
-            if (uv["type"] != "VEC2" or uv["componentType"] != 5126
-                    or uv["count"] != doc["accessors"][attrs["POSITION"]]["count"]):
+            count = glb_stats.float_attribute_count(doc, attrs["TEXCOORD_0"], used, "TEXCOORD_0")
+            if count != doc["accessors"][attrs["POSITION"]]["count"]:
                 raise ValueError("GLB UV 형식 또는 개수 오류")
     return dict(**stats, embedded_images=len(signatures), maps=assigned)
 
@@ -223,6 +271,19 @@ def repack(args, blender_exe, invoke):
     return audit["glb_sha256"]
 
 
+def _check_maps(report, plans, hashes):
+    """Match every requested input to the worker's receipt and each exported image role."""
+    inputs = {name: {key: hashes[file] for key, file in group.items()} for name, group in plans.items()}
+    if report.get("inputs") != inputs:
+        raise ValueError("재질별 원본 이미지가 요청과 다릅니다.")
+    roles = {name: {"metallic_roughness" if k in ("metallic", "roughness") else k for k in group}
+             for name, group in plans.items()}
+    maps = report["glb"]["maps"]
+    if (not isinstance(maps, dict) or maps.keys() != roles.keys()
+            or any(not isinstance(maps[name], dict) or maps[name].keys() != keys for name, keys in roles.items())):
+        raise ValueError("GLB의 재질별 맵 종류가 요청과 다릅니다.")
+
+
 def run(args, blender_exe, invoke, *, expected_sha=None):
     blend = (args.blend or args.job / "final/model.blend").resolve(strict=True)
     if not blend.is_file() or blend.suffix.lower() != ".blend" or not 64 <= args.size <= 4096:
@@ -232,7 +293,7 @@ def run(args, blender_exe, invoke, *, expected_sha=None):
         raise ValueError(f"이미 존재하는 경로입니다  {out}")
     spec = output_spec(args)
     purpose, limit = settings(args, spec)
-    plans = recipes(args.manifest)
+    plans, uv = read_plan(args.manifest)
     original = blend
     geometry = None
     if args.job:
@@ -252,19 +313,23 @@ def run(args, blender_exe, invoke, *, expected_sha=None):
         inputs.add(args.manifest.resolve())
         options += ["--manifest", args.manifest.resolve()]
     hashes = {path: digest(path) for path in inputs}
+    check_model_uv(uv, hashes[blend], args.uv)
     if ((expected_sha and hashes[original] != expected_sha)
             or (geometry and (hashes[blend] != verified_sha or hashes[original] != geometry["original_sha256"]))):
         raise ValueError("원본 모델이 변경되었습니다.")
     with staged_output(out, ".texture-") as stage:
         invoke(blender_exe(), SCRIPTS / "pbr_worker.py", [*options, "--out", stage], stage, stage / "build.log")
         report = read(stage / "audit.json")
-        if (report["source_sha256"] != hashes[blend] or not report["passed"] or not report["roundtrip"]["passed"]
-                or not report["materials"]["passed"] or not report["uv"]["passed"]
+        _check_maps(report, plans, hashes)
+        verify(stage, report["artifacts"])
+        if (report["source_sha256"] != hashes[blend]
+                or any(section.get("passed") is not True for section in
+                       (report, report["roundtrip"], report["materials"], report["uv"]))
                 or report["texture_limit"] != limit
+                or report["uv"].get("required_layers") != required_layers(uv, report["materials"]["source"]["bindings"])
                 or (geometry and report["source"]["triangles"] != geometry["after"])
                 or report["uv"]["objects"] != report["source"]["objects"]
-                or set(report["glb"]["maps"]) != set(plans)
-                or any(digest(stage / k) != val for k, val in report["artifacts"].items())
+                or not {"model.glb", "model.blend", "angle.png", "roundtrip.png"} <= report["artifacts"].keys()
                 or any(digest(path) != val for path, val in hashes.items())):
             raise ValueError("UV·재질 검사 실패 또는 파일 변경")
         report.update(purpose=purpose, geometry=geometry)

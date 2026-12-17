@@ -74,6 +74,20 @@ class PipelineTest(unittest.TestCase):
             job.main()
         return output.getvalue()
 
+    def test_finish_announces_the_selected_material_inventory(self):
+        self.verdict()
+        with patch.object(job.material_plan, "announce") as announce, redirect_stdout(io.StringIO()):
+            job.finish(self.args)
+        announce.assert_called_once_with(read(self.refined / "review/audit.json"))
+
+    def test_fresh_finish_never_suggests_materials(self):
+        write(self.path / "job.json", dict(self.spec, fresh=True), replace=True)
+        self.verdict()
+        with patch.object(job.material_plan, "announce") as announce, redirect_stdout(io.StringIO()) as out:
+            job.finish(self.args)
+        announce.assert_not_called()
+        self.assertIn("--no-suggest", out.getvalue())
+
     def test_compact_inspect_is_lossless_even_with_exclusions(self):
         self.put(self.refined / "review/angle.png", "changed")
         normal, compact = self.inspect(), self.inspect("--compact")

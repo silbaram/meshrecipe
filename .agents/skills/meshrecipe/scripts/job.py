@@ -485,12 +485,16 @@ def finish(args):
         if not budget.optimize(job, request, None, blender_exe, invoke, purpose):
             raise SystemExit(3)
     derived = job / "optimized" / targets.folder_name(request, purpose) / "model.blend" if request is not None else None
+    disabled = spec.get("fresh") or getattr(args, "no_suggest", False)
+    if not disabled:
+        material_plan.announce(audit)
+    flag = " --no-suggest" if disabled else ""
     if (spec.get("optimization") or {}).get("texture_limit"):
-        print(f'용도별 재질 선택 안내  materials --job "{job}"')
+        print(f'용도별 재질 선택 안내  materials --job "{job}"{flag}')
     elif derived and derived.is_file():
-        print(f'경량본 재질 선택 안내  materials --blend "{derived}"')
+        print(f'경량본 재질 선택 안내  materials --blend "{derived}"{flag}')
     else:
-        print(f'채택본 재질 선택 안내  materials --job "{job}"')
+        print(f'채택본 재질 선택 안내  materials --job "{job}"{flag}')
     if registration_error:
         raise ValueError(f"라이브러리 등록 실패  {registration_error}") from registration_error
 
@@ -616,6 +620,7 @@ def main():
                 p.add_argument("--" + key)
             p.add_argument("--assessment", type=Path)
             p.add_argument("--no-library", action="store_true")
+            p.add_argument("--no-suggest", action="store_true", help="재질 추천 생략")
     args = parser.parse_args()
     try:
         if args.command == "doctor":

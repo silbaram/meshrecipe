@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import os
 import shutil
+import sys
 import tempfile
 
 import material_check
@@ -40,6 +41,12 @@ def data_home():
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def print_json(result):
+    """Use JSON escapes on legacy pipes, where a label can fail to print after a successful write."""
+    utf8 = (sys.stdout.encoding or "").lower().replace("-", "") == "utf8"
+    print(json.dumps(result, ensure_ascii=not utf8, indent=2))
 
 
 def atomic_text(path, body, *, replace=False):
