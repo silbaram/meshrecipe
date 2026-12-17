@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import budget
 import material_check
 import targets
-from records import SKILL, SCRIPTS, copy, digest, read, write
+from records import SKILL, SCRIPTS, copy, digest, read, require_unused, staged_output, write
 import texture
 
 CHOICES = {
@@ -133,8 +133,7 @@ def cards(folder, data):
 
 def prepare(args, title, sha, rows):
     out = args.out.absolute()
-    if out.exists() or out.is_symlink():
-        raise FileExistsError(out)
+    require_unused(out)
     web = args.provider in WEB
     purpose, limit = texture.settings(args, texture.output_spec(args))
     size = args.size or limit or 2048
@@ -148,10 +147,8 @@ def prepare(args, title, sha, rows):
         raise ValueError("기본 적용 대상이 없습니다. 사용 중인 재질을 --brief로 지정하세요.")
     data = dict(version=1, source_sha256=sha, provider=args.provider, title=title, size=size, items=items,
                 purpose=purpose, texture_limit=limit)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".materials-", dir=out.parent) as tmp:
-        stage = Path(tmp) / "pack"
-        (stage / "incoming").mkdir(parents=True)
+    with staged_output(out, ".materials-", "pack") as stage:
+        (stage / "incoming").mkdir()
         write(stage / "plan.json", data)
         (stage / "plan.sha256").write_text(digest(stage / "plan.json"), encoding="ascii")
         if web:
@@ -162,9 +159,6 @@ def prepare(args, title, sha, rows):
                      "Base Color는 sRGB, 노멀은 OpenGL 방식입니다.", ""]
             guide.extend(f"{item['file']}  /  {item['name']}  /  {item['description']}" for item in items)
             (stage / "files.txt").write_text("\n".join(guide) + "\n", encoding="utf-8")
-        if out.exists():
-            raise FileExistsError(out)
-        stage.rename(out)
     print(out / ("prompts.html" if web else "files.txt"))
 
 

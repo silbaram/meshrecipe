@@ -3,12 +3,11 @@ from hashlib import sha256
 import json
 import struct
 from pathlib import Path, PureWindowsPath
-from tempfile import TemporaryDirectory
 
 import budget
 import glb_stats
 import targets
-from records import SCRIPTS, STAGES, checked_spec, digest, read, write
+from records import SCRIPTS, STAGES, checked_spec, digest, read, require_unused, staged_output, write
 
 MAPS = ("base_color", "roughness", "metallic", "normal")
 
@@ -47,8 +46,7 @@ def recipes(path):
 
 def inspect_glb(path, expected, sizes=None):
     """Verify texture bindings and original encoded bytes inside the GLB, without external URIs."""
-    stats = glb_stats.measure(path)
-    doc, binary, size = glb_stats.document(path)
+    doc, binary, size, stats = glb_stats.measured_document(path)
     signatures, assigned, dimensions = {}, {}, {}
     with path.open("rb") as stream:
         for i, img in enumerate(doc.get("images", [])):
@@ -201,13 +199,9 @@ def repack(args, blender_exe, invoke):
     if cap is None and purpose in targets.PROPS:
         cap = targets.PROPS[purpose].triangles
     out = args.out.absolute()
-    if out.exists() or out.is_symlink():
-        raise FileExistsError(out)
+    require_unused(out)
     original = digest(src)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".images-", dir=out.parent) as scratch:
-        stage = Path(scratch) / "verified"
-        stage.mkdir()
+    with staged_output(out, ".images-") as stage:
         options = ["--source", src, "--out", stage, "--limit", limit]
         if cap:
             options += ["--budget", cap]
@@ -222,9 +216,6 @@ def repack(args, blender_exe, invoke):
         audit.update(purpose=purpose, texture_limit=limit)
         summary(stage, audit)
         write(stage / "audit.json", audit, replace=True)
-        if out.exists():
-            raise FileExistsError(out)
-        stage.rename(out)
     print(out)
     print(json.dumps(dict(purpose=purpose, geometry="unchanged", triangles=audit["triangles"], texture_limit=limit,
                           images=len(audit["images"]), before=audit["before_glb"]["bytes"],
@@ -264,10 +255,7 @@ def run(args, blender_exe, invoke, *, expected_sha=None):
     if ((expected_sha and hashes[original] != expected_sha)
             or (geometry and (hashes[blend] != verified_sha or hashes[original] != geometry["original_sha256"]))):
         raise ValueError("원본 모델이 변경되었습니다.")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".texture-", dir=out.parent) as scratch:
-        stage = Path(scratch) / "verified"
-        stage.mkdir()
+    with staged_output(out, ".texture-") as stage:
         invoke(blender_exe(), SCRIPTS / "pbr_worker.py", [*options, "--out", stage], stage, stage / "build.log")
         report = read(stage / "audit.json")
         if (report["source_sha256"] != hashes[blend] or not report["passed"] or not report["roundtrip"]["passed"]
@@ -282,9 +270,6 @@ def run(args, blender_exe, invoke, *, expected_sha=None):
         report.update(purpose=purpose, geometry=geometry)
         summary(stage, report)
         write(stage / "audit.json", report, replace=True)
-        if out.exists():
-            raise FileExistsError(out)
-        stage.rename(out)
     print(out)
     print(json.dumps(dict(objects=report["source"]["objects"], triangles=report["source"]["triangles"],
                           images=report["glb"]["embedded_images"], purpose=purpose, texture_limit=limit,

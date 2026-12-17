@@ -308,6 +308,30 @@ class PipelineTest(unittest.TestCase):
                         job.prior_checks(work, name, None)
                     self.assertIsNone(job.prior_checks(work, name, self.refined / name))
 
+    def test_recovery_does_not_revert_newer_unverified_checks(self):
+        work = self.refined.parent
+        receipt = work/"result.json"
+        prior = read(receipt)
+        recent = work/"v100"
+        recent.mkdir()
+        for name in ("locks.json", "contacts.json"):
+            with self.subTest(name=name):
+                saved = self.refined/name
+                write(saved, ["Panel"])
+                prior["hashes"][name] = digest(saved)
+                write(receipt, prior, replace=True)
+                write(recent/name, ["Panel", "Lid"])
+                with self.assertRaisesRegex(ValueError, name):
+                    job.prior_checks(work, name, None)
+                self.assertEqual(job.prior_checks(work, name, recent/name), saved)
+                write(recent/name, ["Panel"], replace=True)
+                self.assertEqual(job.prior_checks(work, name, None), saved)
+                # An older failed attempt must not block a later verified version.
+                write(recent/name, ["Lid"], replace=True)
+                updated = dict(prior, run=recent.name, hashes={name:digest(recent/name)})
+                write(receipt, updated, replace=True)
+                self.assertEqual(job.prior_checks(work, name, None), recent/name)
+
     def test_failed_attempt_can_repeat_unchanged_inherited_checks(self):
         work = self.refined.parent
         (work / "result.json").rename(work / "backup.json")
@@ -343,6 +367,21 @@ class PipelineTest(unittest.TestCase):
         audit["contacts"] = [dict(pair, status="near")]
         publish()
         result(self.path, "refined")
+
+    def test_malformed_success_flags_are_rejected_even_with_matching_hashes(self):
+        path = self.base / "review/audit.json"
+        write(self.base / "locks.json", ["Panel"])
+        for section, key, value in (("roundtrip", "passed", "false"), ("roundtrip", "passed", 1),
+                                    ("locks", "passed", "false"), ("locks", "checked", True)):
+            with self.subTest(section=section, key=key, value=value):
+                audit = read(path)
+                audit["roundtrip"]["passed"] = True
+                audit["locks"] = dict(passed=True, names=["Panel"], checked=1)
+                audit[section][key] = value
+                write(path, audit, replace=True)
+                self.refresh_base("locks.json", "review/audit.json")
+                with self.assertRaises(ValueError):
+                    result(self.path, "base")
 
     def test_extra_mask_cannot_change_views_after_start(self):
         self.spec.update(masks=True, inputs={"masks/front.png": self.put(self.path / "masks/front.png")})
@@ -382,6 +421,23 @@ class PipelineTest(unittest.TestCase):
         frozen.write_text("{}", encoding="utf-8")
         with self.assertRaises(ValueError):
             job.checked_spec(folder)
+
+    def test_failed_start_can_retry_same_job(self):
+        source = self.root/"input.png"
+        write_png(source, (2, 2), lambda x, y: bytes([128]), mode=0)
+        folder = self.root/"new"
+        args = SimpleNamespace(job=folder, library=self.collection, route="simple", reference=source,
+                               views=None, part=[], from_code=False, reuse=None, fresh=True, no_library=True,
+                               tag=[], title=None, reason="test", family=None, description="", masks=None)
+        with patch.object(job, "copy", side_effect=OSError("copy interrupted")), self.assertRaises(OSError):
+            job.start(args)
+        self.assertFalse(folder.exists())
+        with redirect_stdout(io.StringIO()):
+            job.start(args)
+        self.assertEqual(job.checked_spec(folder)["title"], "new")
+        with self.assertRaises(FileExistsError):
+            job.start(args)
+        self.assertEqual(digest(folder/"reference/sheet.png"), digest(source))
 
     def test_report_exposes_regressing_view_and_landmark(self):
         row = dict(base_iou=.91, refined_iou=.90, delta=-.01)
@@ -458,6 +514,77 @@ class PipelineTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"--base"):
                 job.run(self.args)
         result(self.path,"base")
+
+    def test_model_or_review_cannot_shorten_required_checks(self):
+        work = self.path/"retry"
+        for f in ("refine.py", "handoff.md"):
+            self.put(work/f)
+        contacts = self.root/"pairs.json"
+        write(contacts, [dict(a="Panel",b="Lid",tolerance=.1)])
+        args = SimpleNamespace(job=self.path, stage="retry", recover=False, executed_as="local",
+                               locks=None, lock=["Panel","Lid"], contacts=contacts)
+        for phase in ("refine.py", "review.py"):
+            for name in ("locks.json", "contacts.json"):
+                def change(exe, script, flags, target, log):
+                    if script.name == phase:
+                        write(target/name, ["Panel"] if name=="locks.json" else [], replace=True)
+                with (self.subTest(phase=phase, filename=name),
+                      patch.object(job, "blender_exe", return_value="stub"),
+                      patch.object(job, "invoke", side_effect=change) as worker,
+                      patch.object(job, "checked_audit", side_effect=AssertionError("changed input accepted")),
+                      self.assertRaisesRegex(ValueError, name)):
+                    job.run(args)
+                self.assertFalse((work/"result.json").exists())
+                self.assertEqual(worker.call_count, 1 if phase == "refine.py" else 2)
+
+    def test_incomplete_review_can_retry_and_inherit_locks(self):
+        folder = self.root / "workflow"
+        self.put(folder / "art.png")
+        write(folder / "job.json", dict(self.spec, reference="art.png"))
+        state = dict(values={"Body": job.material_check.factors({})},
+                     bindings={"Panel": {"Body": 12}}, alpha_modes={"Body": "OPAQUE"})
+
+        def worker(exe, script, flags, target, log):
+            if script.name != "review.py":
+                self.put(target / "model.blend")
+                return
+            review = target / "review"
+            self.put(review / "model.glb")
+            audit = read(self.base / "review/audit.json")
+            audit["frame"] = {"size": 960}
+            audit["source"]["meshes"][0]["triangles"] = 12
+            audit["materials"] = job.material_check.compare(state, state, state, [])
+            if (target / "locks.json").exists():
+                names = read(target / "locks.json")
+                audit["locks"] = dict(names=names, passed=True, checked=len(names))
+            write(review / "frame.json", audit["frame"])
+            write(review / "audit.json", audit)
+            for view in VIEWS:
+                if target != folder / "base/v01" or view != "angle":
+                    self.put(review / f"{view}.png")
+
+        args = SimpleNamespace(job=folder, size=960, padding=1.1, executed_as="local",
+                               locks=None, lock=[], contacts=None, recover=False)
+        with (patch.object(job, "blender_exe", return_value="stub"),
+              patch.object(job, "invoke", worker), redirect_stdout(io.StringIO()),
+              patch.object(job.subprocess, "run", lambda cmd, **kw: self.put(Path(cmd[-1])))):
+            for stage in ("base", "refined", "retry"):
+                args.stage = stage
+                args.lock = ["Panel"] if stage == "refined" else []
+                work = folder / stage
+                self.put(work / ("base.py" if stage == "base" else "refine.py"))
+                self.put(work / "handoff.md")
+                if stage == "base":
+                    with self.assertRaisesRegex(ValueError, "angle.png"):
+                        job.run(args)
+                    self.assertFalse((work / "result.json").exists())
+                    (work / "v100").mkdir()
+                job.run(args)
+                path, _, audit = result(folder, stage)
+                if stage == "base":
+                    self.assertEqual(path.name, "v101")
+                else:
+                    self.assertEqual(audit["locks"]["names"], ["Panel"])
 
     def test_registration_retries_in_job_library(self):
         self.verdict()

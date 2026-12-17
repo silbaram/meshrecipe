@@ -2,7 +2,6 @@
 import math
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 
 SLOTS = {"depth": ("rim", "floor"), "fit": ("panel", "seat"), "curve": ("mesh",)}
 LABELS = {"pass": "범위 내", "review": "재검토", "unresolved": "측정 불가"}
@@ -108,18 +107,15 @@ def report(plan, results):
 def run(args, blender_exe, invoke):
     import quality_gate
     from silhouette import png
-    from records import checked_spec, copy, digest, read, write
+    from records import checked_spec, copy, digest, read, require_unused, staged_output, write
     job, out = args.job.resolve(), args.out.absolute()
-    if out.exists() or out.is_symlink():
-        raise FileExistsError(out)
+    require_unused(out)
     checked_spec(job)
     versions, skipped = quality_gate.collect(job)
     if skipped:
         raise ValueError(f"후보 검증 기록을 확인하세요  {skipped}")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".surface-", dir=out.parent) as folder:
-        root = Path(folder)
-        stage = root / "report"
+    with staged_output(out, ".surface-", "report") as stage:
+        root = stage.parent
         checks = stage / "checks.json"
         copy(args.checks, checks)
         plan = read(checks)
@@ -157,9 +153,6 @@ def run(args, blender_exe, invoke):
                 raise ValueError(f"검사 도중 {name} GLB 변경")
         write(stage / "surface.json", results)
         (stage / "report.md").write_text(report(plan, results), encoding="utf-8")
-        if out.exists() or out.is_symlink():
-            raise FileExistsError(out)
-        stage.rename(out)
     print(out / "report.md")
     for name, item in results.items():
         print(name, {s: sum(r["status"] == s for r in item["rows"]) for s in LABELS})

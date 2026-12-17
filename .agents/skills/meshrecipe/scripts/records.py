@@ -1,4 +1,5 @@
 """Small, local, durable records for Blender jobs and model snapshots."""
+from contextlib import contextmanager
 from hashlib import file_digest
 import json
 from pathlib import Path
@@ -70,6 +71,24 @@ def digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
+def require_unused(out):
+    if out.exists() or out.is_symlink():
+        raise FileExistsError(out)
+
+
+@contextmanager
+def staged_output(out, prefix, name="verified"):
+    """Publish only on normal exit. Keep temporary inputs and logs outside the result."""
+    require_unused(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=out.parent) as scratch:
+        stage = Path(scratch) / name
+        stage.mkdir()
+        yield stage
+        require_unused(out)
+        stage.rename(out)
+
+
 def copy(src, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
     with src.open("rb") as f, dst.open("xb") as out:
@@ -112,21 +131,44 @@ def checked_audit(root, *, legacy=False):
     audit = read(root / "review" / "audit.json")
     if not isinstance(audit, dict) or not isinstance(audit.get("roundtrip"), dict):
         raise ValueError(f"완료되지 않은 GLB 검증  {root}")
-    if not audit["roundtrip"]["passed"] or audit["clipping_risk"]:
+    if audit["roundtrip"].get("passed") is not True or audit.get("clipping_risk") != []:
         raise ValueError(f"형상, GLB 또는 카메라 범위를 확인하세요  {root}")
     locks = audit.get("locks")
-    if locks or (root / "locks.json").is_file():
+    if locks is not None or (root / "locks.json").is_file():
         names = read(root / "locks.json")
-        if (not isinstance(locks, dict) or not locks.get("passed") or locks.get("names") != names
-                or locks.get("checked") != len(names)):
+        if (not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names)
+                or len(set(names)) != len(names) or not isinstance(locks, dict) or locks.get("passed") is not True
+                or locks.get("names") != names or type(locks.get("checked")) is not int
+                or locks["checked"] != len(names)):
             raise ValueError(f"잠금 검사 실패 또는 대상 불일치  {root}")
     contacts = audit.get("contacts", [])
+    if not isinstance(contacts, list) or not all(isinstance(row, dict) for row in contacts):
+        raise ValueError(f"접합 검사 기록 형식 오류  {root}")
     if contacts or (root / "contacts.json").is_file():
         pairs = read(root / "contacts.json")
-        if [{k: row[k] for k in ("a", "b", "tolerance")} for row in contacts] != pairs:
+        if [{k: row.get(k) for k in ("a", "b", "tolerance")} for row in contacts] != pairs:
             raise ValueError(f"접합 검사 대상 불일치  {root}")
     material_check.require(audit, legacy=legacy)
     return audit
+
+
+def require_outputs(root, stage, spec, hashes):
+    """Use the same file list for a new receipt and every later read."""
+    required = {"model.blend", "review/model.glb", "review/audit.json",
+                "review/frame.json", "handoff.md", "base.py" if stage == "base" else "refine.py"}
+    required.update(f"review/{view}.png" for view in VIEWS)
+    if stage != "base":
+        required.add("compare.html")
+        if spec.get("masks"):
+            required.add("silhouette.json")
+    for name in ("silhouette.json", "contacts.json", "locks.json", "reuse/model.blend", "reuse/parts.json"):
+        if (root / name).exists():
+            required.add(name)
+    if stage == "base" and ((root / "parts").exists() or (root / "recipe.lock.json").exists()):
+        import assembly
+        required.update(assembly.snapshot(root))
+    if missing := required.difference(hashes):
+        raise ValueError(f"필수 결과 해시 누락  {stage}  {', '.join(sorted(missing))}")
 
 
 def result(job, stage):
@@ -137,13 +179,8 @@ def result(job, stage):
         raise ValueError(f"검증 기록 형식 오류  {stage}")
     root = file_in(job / stage, receipt["run"])
     spec = read(job / "job.json")
-    required = {"model.blend", "review/model.glb", "review/audit.json",
-                "review/frame.json", "handoff.md", "base.py" if stage == "base" else "refine.py"}
-    required.update(f"review/{view}.png" for view in VIEWS)
+    require_outputs(root, stage, spec, receipt["hashes"])
     if stage != "base":
-        required.add("compare.html")
-        if spec.get("masks"):
-            required.add("silhouette.json")
         # Pre-library jobs have no parent fingerprint. Keep their original import path.
         base_record = job / "base" / "result.json"
         parent = read(base_record)
@@ -153,14 +190,6 @@ def result(job, stage):
             raise ValueError("초안이 바뀌었거나 보강본의 초안 검증값이 누락됐습니다.")
         if "base_receipt_sha256" in receipt and receipt["base_receipt_sha256"] != digest(base_record):
             raise ValueError("현재 초안의 카메라 또는 검증 이력이 바뀌었습니다.")
-    for name in ("silhouette.json", "contacts.json", "locks.json", "reuse/model.blend", "reuse/parts.json"):
-        if (root / name).exists():
-            required.add(name)
-    if stage == "base" and ((root / "parts").exists() or (root / "recipe.lock.json").exists()):
-        import assembly
-        required.update(assembly.snapshot(root))
-    if not required.issubset(receipt["hashes"]):
-        raise ValueError(f"필수 결과 해시 누락  {stage}")
     verify(root, receipt["hashes"])
     audit = checked_audit(root, legacy="material_review" not in receipt)
     return root, receipt["label"], audit

@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 import budget
 import mesh_batch
-from records import SCRIPTS, digest, read, write
+from records import SCRIPTS, digest, read, require_unused, write
 
 
 def protected(option, job=None):
@@ -32,8 +32,7 @@ def publish(source, out, keep, blender_exe, invoke, *, expected_sha=None):
     if not source.is_file() or source.suffix.lower() != ".glb":
         raise ValueError("병합할 정적 GLB 파일을 확인하세요.")
     out = out.absolute()
-    if out.exists() or out.is_symlink():
-        raise FileExistsError(out)
+    require_unused(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     original = digest(source)
     if expected_sha is not None and original != expected_sha:
@@ -71,8 +70,7 @@ def publish(source, out, keep, blender_exe, invoke, *, expected_sha=None):
                 "리깅이나 회전축 생성은 포함되지 않습니다. 실제 드로 콜은 엔진에서 확인하세요.", "",
                 "[병합본](model.glb) · [분리 및 병합 목록](audit.json)"]
         (stage / "report.md").write_text("\n".join(text) + "\n", encoding="utf-8")
-        if out.exists() or out.is_symlink():
-            raise FileExistsError(out)
+        require_unused(out)
         stage.rename(out)
     print(json.dumps(dict(batch=str(out), kept=len(audit["kept"]), before=before, after=after,
                           passed=True), ensure_ascii=False))

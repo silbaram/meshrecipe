@@ -6,6 +6,7 @@ import struct
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe/scripts"))
 import texture
@@ -64,7 +65,9 @@ class TextureTest(unittest.TestCase):
             path.write_bytes(head + data + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
             return texture.inspect_glb(path, {"Shell": {"normal": signature}})
 
-        self.assertEqual(check()["embedded_images"], 1)
+        with patch.object(texture.glb_stats, "document", wraps=texture.glb_stats.document) as parse:
+            self.assertEqual(check()["embedded_images"], 1)
+        parse.assert_called_once_with(self.root / "model.glb")
         with self.assertRaises(ValueError):
             check("wrong")
         for field, key, value in [(normal, "texCoord", 1), (image, "uri", "map.png")]:

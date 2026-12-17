@@ -1,4 +1,4 @@
-"""Storage metrics for uncompressed, static Blender GLBs, without loading the BIN payload."""
+"""GLB container I/O and storage metrics for uncompressed, static Blender meshes."""
 import json
 from pathlib import Path
 import struct
@@ -48,8 +48,24 @@ def document(path: Path):
     return doc, binary, total
 
 
-def measure(path: Path) -> dict:
-    """Count each referenced POSITION accessor once, independent of mesh instances."""
+def encoded_chunks(doc, parts):
+    """Prepare a GLB for writelines, keeping the original binary buffers by reference."""
+    meta = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    meta += b" " * (-len(meta) % 4)
+    # The declared buffer length may exclude the final BIN alignment bytes.
+    size = doc["buffers"][0]["byteLength"]
+    size += -size % 4
+    chunks = [struct.pack("<4sIII4s", b"glTF", 2, 28 + len(meta) + size, len(meta), b"JSON"),
+              meta, struct.pack("<I4s", size, b"BIN\0")]
+    for data in parts:
+        chunks.append(data)
+        if len(data) % 4:
+            chunks.append(bytes(-len(data) % 4))
+    return chunks
+
+
+def measured_document(path: Path):
+    """Read the metadata once and validate the mesh layout without loading the BIN payload."""
     doc, binary, total = document(path)
     try:
         if doc["asset"]["version"] != "2.0" or not all(
@@ -72,4 +88,9 @@ def measure(path: Path) -> dict:
         vertices = sum(_position_count(doc, index, used) for index in positions)
     except (KeyError, TypeError, IndexError) as exc:
         raise ValueError("GLB 메시 또는 POSITION 참조 오류") from exc
-    return dict(bytes=total, vertices=vertices, primitives=primitives)
+    return doc, binary, total, dict(bytes=total, vertices=vertices, primitives=primitives)
+
+
+def measure(path: Path) -> dict:
+    """Count each referenced POSITION accessor once, independent of mesh instances."""
+    return measured_document(path)[-1]

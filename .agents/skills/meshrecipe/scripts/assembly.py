@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 import parts
 import sources
-from records import SCRIPTS, checked_spec, copy, data_home, digest, file_in, read, verify, write
+from records import SCRIPTS, checked_spec, copy, data_home, digest, file_in, read, staged_output, verify, write
 
 
 def recipe_rows(doc):
@@ -127,11 +127,7 @@ def seed(home, job, doc):
 
 
 def assemble(home, out, *, recipe=None, replay=None, reviewed=False):
-    if out.exists():
-        raise FileExistsError(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=out.parent) as temp:
-        stage = Path(temp) / "assembly"
+    with staged_output(out, ".assembly-", "assembly") as stage:
         if replay:
             if not reviewed:
                 raise ValueError("복사된 Python 코드와 잠금 파일을 검토한 뒤 --reviewed를 지정하세요.")
@@ -153,7 +149,8 @@ def assemble(home, out, *, recipe=None, replay=None, reviewed=False):
             row["path"] = str(stage / "parts" / part)
             row["expected_signature"] = lock["packages"][part]["signature"]
             rows.append(row)
-        audit = parts.worker(Path(temp) / "run", rows)
+        run = stage.parent / "run"
+        audit = parts.worker(run, rows)
         verify(stage, inputs)
         keys = ("name", "signature", "params", "location", "rotation", "counts", "meshes", "triangles",
                 "size_mm", "world_bbox_mm")
@@ -162,12 +159,11 @@ def assemble(home, out, *, recipe=None, replay=None, reviewed=False):
             raise ValueError("이전 조립과 형상, 배치 또는 메시 수가 다릅니다.")
         outputs = {}
         for name in ("model.blend", "model.glb", "angle.png", "audit.json"):
-            src = Path(temp) / "run" / "result" / name
+            src = run / "result" / name
             src.rename(stage / name)
             outputs[name] = digest(stage / name)
         write(stage / "receipt.json", dict(inputs=inputs, outputs=outputs, instances=actual,
                                           blender=audit["blender"], replayed=bool(replay)))
-        stage.rename(out)
     return out
 
 

@@ -104,6 +104,16 @@ class MeshBatchTest(unittest.TestCase):
         self.assertEqual(attrs["TEXCOORD_1"], struct.pack("<6f", 0.125, 0.25, 0, 1, 1, 0) * 3)
         self.assertNotEqual(attrs["TEXCOORD_0"], attrs["TEXCOORD_1"])
 
+    def test_final_index_padding_stays_outside_declared_buffer(self):
+        self.src.write_bytes(encode(*fixture()))
+        mesh_batch.merge(self.src, self.dst, set())
+        doc, binary, _ = glb_stats.document(self.dst)
+        last = doc["bufferViews"][-1]
+        used = last["byteOffset"] + last["byteLength"]
+        self.assertEqual(doc["buffers"][0]["byteLength"], used)
+        self.assertEqual(binary, used + 2)
+        self.assertEqual(self.dst.read_bytes()[-2:], b"\0\0")
+
     def test_rebase_switches_to_uint32(self):
         self.src.write_bytes(encode(*fixture(large=True)))
         mesh_batch.merge(self.src, self.dst, {"Wheel"})

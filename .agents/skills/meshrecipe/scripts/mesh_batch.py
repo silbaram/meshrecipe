@@ -2,7 +2,6 @@
 from array import array
 from collections import defaultdict
 from hashlib import sha256
-import json
 import math
 from pathlib import Path
 import struct
@@ -55,8 +54,7 @@ def _materials(doc):
 
 
 def _read(path):
-    stats = glb_stats.measure(path)
-    doc, size, total = glb_stats.document(path)
+    doc, size, total, stats = glb_stats.measured_document(path)
     _check(sys.byteorder == "little" and array("I").itemsize == 4, "지원하지 않는 바이트 순서")
     _check(len(doc["scenes"]) == 1 and _integer(doc.get("scene", 0)) == 0
            and not doc["scenes"][0].get("extensions")
@@ -199,13 +197,7 @@ def _write(stream, doc, images, nodes, keep):
                "고정 메시 간 UV 구성이 다릅니다.")
         add_mesh(STATIC, grouped.values())
     out["buffers"] = [dict(byteLength=len(body))]
-    body.extend(bytes(-len(body) % 4))
-    meta = json.dumps(out, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-    meta += b" " * (-len(meta) % 4)
-    stream.write(struct.pack("<4sIII4s", b"glTF", 2, 28 + len(meta) + len(body), len(meta), b"JSON"))
-    stream.write(meta)
-    stream.write(struct.pack("<I4s", len(body), b"BIN\0"))
-    stream.write(body)
+    stream.writelines(glb_stats.encoded_chunks(out, (body,)))
 
 
 def _corners(nodes, keep):

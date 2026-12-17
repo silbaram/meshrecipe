@@ -6,7 +6,7 @@ import struct
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe/scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,7 +40,9 @@ class GameShareTest(unittest.TestCase):
     def test_translated_index_widths_both_uv_sets_and_embedded_image(self):
         doc, data = fixture(pbr=True)
         doc["meshes"][0]["name"] = "bolt"
-        result = self.run_share(doc, data)
+        with patch.object(glb_stats, "document", wraps=glb_stats.document) as parse:
+            result = self.run_share(doc, data)
+        self.assertEqual(parse.call_args_list, [call(self.src), call(self.dst)])
         self.assertEqual(result["groups"], [dict(master="Deck", nodes=["Deck", "Wheel", "Trim"])])
         self.assertEqual(result["duplicate_nodes"], 2)
         self.assertEqual((result["meshes_before"], result["meshes_after"]), (4, 2))

@@ -25,7 +25,7 @@ import material_check
 import silhouette
 import surface
 from records import (REFERENCE_VIEWS, ROUTES, SCRIPTS, SKILL, STAGES, checked_audit, checked_spec,
-                     copy, data_home, digest, file_in, read, result, write)
+                     copy, data_home, digest, file_in, read, require_outputs, result, staged_output, verify, write)
 
 AGENTS = SKILL / "roles"
 LABEL = {"low": "Light", "medium": "Medium", "high": "High", "xhigh": "xHigh"}
@@ -39,24 +39,11 @@ def role(name):
     return {"name": name, "effort": effort, "label": LABEL[effort]}
 
 
-def start(args):
-    job = args.job
-    root = args.library.resolve()
-    analyst, *agents, reviewer = map(role, ROUTES[args.route])
-    if (args.part or args.from_code) and not args.reuse:
-        raise ValueError("--part와 --from-code에는 --reuse ID가 필요합니다.")
-    if args.part and args.from_code:
-        raise ValueError("부품 가져오기와 코드 복제 중 하나를 선택하세요.")
-    selected = library.read_entry(root, args.reuse) if args.reuse else None
-    mode = "code" if args.from_code else "parts" if args.part else "model"
-    if selected and set(args.part) - set(selected["parts"]):
-        raise ValueError(f"없는 부품  {sorted(set(args.part)-set(selected['parts']))}")
+def _stage_references(job, args, root, selected):
     fallback = not (args.reference or args.views)
-    if fallback:
-        if not selected:
-            raise ValueError("원화 또는 재사용할 모델을 지정하세요.")
-        args.reference = library.item_dir(root, args.reuse) / "angle.png"
-    sources = args.views or [args.reference]
+    if fallback and not selected:
+        raise ValueError("원화 또는 재사용할 모델을 지정하세요.")
+    sources = args.views or [library.item_dir(root, args.reuse) / "angle.png" if fallback else args.reference]
     for src in sources:
         with src.open("rb") as stream:
             head = stream.read(24)
@@ -74,29 +61,6 @@ def start(args):
         if not masks:
             raise ValueError("--landmarks에는 같은 시점의 --masks가 필요합니다.")
         silhouette.load_landmarks(landmarks, [mask.stem for mask in masks])
-    title = args.title or job.name
-    family = library.slug(args.family or (selected["family"] if selected and not args.part else job.name))
-    tags = args.tag or (selected["tags"] if selected and not args.part else [])
-    part_category = getattr(args, "part_category", None)
-    hits = [selected] if selected else []
-    if not selected and not args.fresh:
-        hits = library.search(root, " ".join([title, family, args.reason, *tags]))
-    catalog_review, catalog_hits, extra_hits = None, [], []
-    if not selected and not args.fresh and any((data_home() / folder).is_dir()
-                                                for folder in ("sources", "parts")):
-        try:
-            for warning in catalog.auto_refresh(data_home()):
-                print("저장소 자동 갱신 실패, 이전 목록 사용", warning, file=sys.stderr)
-            # A job family describes the whole model, not an explicitly scoped subpart.
-            query = " ".join([title, *([] if part_category else [family]), args.reason, *tags])
-            candidates = catalog.suggest(data_home(), root, query, kind=None, exclude_local_models=True,
-                                         category=part_category)
-            hints = [{k: m[k] for k in ("key", "revision", "matched")} for m in candidates]
-            catalog_review, catalog_hits = catalog.review_batch(hints)
-            _, extra_hits = catalog.review_batch(hints, more=True)
-        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as err:
-            print(f"통합 검색을 건너뜁니다  {err}", file=sys.stderr)
-    job.mkdir(parents=True, exist_ok=False)
     refs = {}
     for name, src in zip(REFERENCE_VIEWS if args.views else ["sheet"], sources):
         path = Path("reference") / (name + src.suffix.lower())
@@ -108,39 +72,91 @@ def start(args):
         copy(mask, job / "masks" / mask.name)
     if landmarks:
         copy(landmarks, job / "masks" / "landmarks.json")
+    return refs, bool(masks), fallback
+
+
+def _suggestions(root, title, family, reason, tags, category):
+    """Search only for new jobs that allow reuse. A catalog outage is non-fatal."""
+    home = data_home()
+    if not any((home / folder).is_dir() for folder in ("sources", "parts")):
+        return None, [], []
+    try:
+        for warning in catalog.auto_refresh(home):
+            print("저장소 자동 갱신 실패, 이전 목록 사용", warning, file=sys.stderr)
+        # A job family describes the whole model, not an explicitly scoped subpart.
+        query = " ".join([title, *([] if category else [family]), reason, *tags])
+        candidates = catalog.suggest(home, root, query, kind=None, exclude_local_models=True, category=category)
+        hints = [{k: m[k] for k in ("key", "revision", "matched")} for m in candidates]
+        review, hits = catalog.review_batch(hints)
+        _, extra = catalog.review_batch(hints, more=True)
+        return review, hits, extra
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as err:
+        print(f"통합 검색을 건너뜁니다  {err}", file=sys.stderr)
+        return None, [], []
+
+
+def _stage_reuse(job, args, root, selected, mode):
     reuse = library.seed(root, job, selected, mode, args.part) if selected else None
     inputs = {p.relative_to(job).as_posix(): digest(p)
               for directory in ("masks", "base/reuse", "source")
               for p in (job / directory).glob("*") if p.is_file()}
     if selected and mode == "code":
         inputs.update({"base/" + k: v for k, v in assembly.snapshot(job / "base").items()})
-    spec = dict(route=args.route, reason=args.reason, agents=agents, analyst=analyst, reviewer=reviewer, references=refs,
-                reference="reference" if args.views else next(iter(refs)),
-                reference_kind="library_preview" if fallback else "provided",
-                family=family, title=title, tags=tags, description=args.description or args.reason,
-                inputs=inputs, masks=bool(masks), reuse=reuse, library=str(root),
-                fresh=args.fresh, save_library=not args.no_library,
-                matches=[m["id"] for m in hits])
-    if part_category and not selected and not args.fresh:
-        spec["part_category"] = part_category
-    if catalog_review:
-        spec["catalog_review"] = catalog_review
-    if catalog_hits:
-        spec["catalog_matches"] = catalog_hits
-    if extra_hits:
-        # Pin this run's extra hints without sending them in the default task prompt.
-        write(job / "catalog-more.json", extra_hits)
-        spec["catalog_more"] = "catalog-more.json"
-    purpose = getattr(args, "purpose", None)
-    limit = getattr(args, "texture_limit", None)
-    if purpose or getattr(args, "tri_budget", None) is not None:
-        spec["tri_budget"] = args.tri_budget if args.tri_budget is not None else "auto"
-        if purpose:
-            spec["purpose"] = purpose
-        spec["optimization"] = targets.brief(spec["tri_budget"], purpose)
-    if limit:
-        spec.setdefault("optimization", {})["texture_limit"] = limit
-    write(job / "job.json", spec)
+    return inputs, reuse
+
+
+def start(args):
+    job = args.job
+    root = args.library.resolve()
+    analyst, *agents, reviewer = map(role, ROUTES[args.route])
+    if (args.part or args.from_code) and not args.reuse:
+        raise ValueError("--part와 --from-code에는 --reuse ID가 필요합니다.")
+    if args.part and args.from_code:
+        raise ValueError("부품 가져오기와 코드 복제 중 하나를 선택하세요.")
+    selected = library.read_entry(root, args.reuse) if args.reuse else None
+    mode = "code" if args.from_code else "parts" if args.part else "model"
+    if selected and set(args.part) - set(selected["parts"]):
+        raise ValueError(f"없는 부품  {sorted(set(args.part)-set(selected['parts']))}")
+    title = args.title or job.name
+    family = library.slug(args.family or (selected["family"] if selected and not args.part else job.name))
+    tags = args.tag or (selected["tags"] if selected and not args.part else [])
+    part_category = getattr(args, "part_category", None)
+    hits = [selected] if selected else []
+    with staged_output(job, ".job-", "job") as stage:
+        refs, has_masks, fallback = _stage_references(stage, args, root, selected)
+        catalog_review, catalog_hits, extra_hits = None, [], []
+        if not selected and not args.fresh:
+            hits = library.search(root, " ".join([title, family, args.reason, *tags]))
+            catalog_review, catalog_hits, extra_hits = _suggestions(root, title, family, args.reason, tags, part_category)
+        inputs, reuse = _stage_reuse(stage, args, root, selected, mode)
+        spec = dict(route=args.route, reason=args.reason, agents=agents, analyst=analyst, reviewer=reviewer, references=refs,
+                    reference="reference" if args.views else next(iter(refs)),
+                    reference_kind="library_preview" if fallback else "provided",
+                    family=family, title=title, tags=tags, description=args.description or args.reason,
+                    inputs=inputs, masks=has_masks, reuse=reuse, library=str(root),
+                    fresh=args.fresh, save_library=not args.no_library,
+                    matches=[m["id"] for m in hits])
+        if part_category and not selected and not args.fresh:
+            spec["part_category"] = part_category
+        if catalog_review:
+            spec["catalog_review"] = catalog_review
+        if catalog_hits:
+            spec["catalog_matches"] = catalog_hits
+        if extra_hits:
+            # Pin this run's extra hints without sending them in the default task prompt.
+            write(stage / "catalog-more.json", extra_hits)
+            spec["catalog_more"] = "catalog-more.json"
+        purpose = getattr(args, "purpose", None)
+        limit = getattr(args, "texture_limit", None)
+        budget_request = getattr(args, "tri_budget", None)
+        if purpose or budget_request is not None:
+            spec["tri_budget"] = budget_request if budget_request is not None else "auto"
+            if purpose:
+                spec["purpose"] = purpose
+            spec["optimization"] = targets.brief(spec["tri_budget"], purpose)
+        if limit:
+            spec.setdefault("optimization", {})["texture_limit"] = limit
+        write(stage / "job.json", spec)
     print(job)
     print(json.dumps(spec, ensure_ascii=False, indent=2))
 
@@ -178,25 +194,146 @@ def invoke(exe, script, args, directory, log):
                          log.read_bytes()[-1400:].decode("utf-8", errors="replace"))
 
 
+def _version(folder):
+    name = folder.name
+    return int(name[1:]) if name.startswith("v") and name[1:].isdecimal() else 0
+
+
 def prior_checks(work, name, supplied, previous=None):
-    """Recover verified lists. An interrupted run may leave lists but no receipt."""
-    expected = None
+    """Restore a verified list without dropping changes from a later interrupted run."""
+    expected = source = None
     try:
         prior = read(work / "result.json")
         if isinstance(prior["hashes"], dict):
             expected = prior["hashes"].get(name)
-        source = file_in(work, prior["run"]) / name
-        if expected and source.is_file() and digest(source) == expected:
-            return source
+        candidate = file_in(work, prior["run"]) / name
+        if expected and candidate.is_file() and digest(candidate) == expected:
+            source = candidate
     except (OSError, TypeError, KeyError, ValueError):
         pass
     if supplied:
-        return None
-    # Unchanged inherited checks will be copied again from the verified parent.
-    inherited = digest(previous / name) if previous and (previous / name).is_file() else None
-    if not expected and all(inherited and digest(p) == inherited for p in work.glob("v*/" + name)):
-        return None
+        return source
+    if source:
+        # Ignore superseded versions. A newer unverified change requires an explicit list.
+        newer = (p for p in work.glob("v*/" + name) if _version(p.parent) > _version(source.parent))
+        if all(digest(p) == expected for p in newer):
+            return source
+    elif not expected:
+        # Identical inherited checks will be copied from the previous stage again.
+        inherited = digest(previous / name) if previous and (previous / name).is_file() else None
+        if all(inherited and digest(p) == inherited for p in work.glob("v*/" + name)):
+            return None
     raise ValueError(f"복구 중 {name} 원본을 확인할 수 없습니다. 검사 목록을 다시 지정하세요.")
+
+
+def _check_attempt(job, stage, recover):
+    record = job / stage / "result.json"
+    if (job / "final").exists():
+        raise ValueError("이미 최종본이 있습니다. 라이브러리로 새 버전을 만드세요.")
+    if record.exists():
+        try:
+            result(job, stage)
+        except (ValueError, KeyError, OSError, TypeError) as err:
+            if not recover:
+                raise ValueError(f"손상된 검증 기록입니다. --recover로 새 버전을 만드세요. {err}")
+        else:
+            raise ValueError("성공한 단계는 그대로 두고 새 단계나 작업으로 진행하세요.")
+    if stage == "retry" and not (job / "refined" / "result.json").exists():
+        raise ValueError("첫 번째 보강을 먼저 실행하세요.")
+    return record
+
+
+def _review_inputs(args, previous_root):
+    work = args.job / args.stage
+    former_locks = prior_checks(work, "locks.json", args.locks or args.lock, previous_root)
+    former_contacts = prior_checks(work, "contacts.json", args.contacts, previous_root)
+    # Inherit earlier locks without allowing a later candidate to silently drop any.
+    locked = read(former_locks) if former_locks else []
+    if previous_root and (previous_root / "locks.json").is_file():
+        locked.extend(read(previous_root / "locks.json"))
+    if args.locks:
+        names = read(args.locks)
+        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+            raise ValueError("잠금 파일은 비어 있지 않은 오브젝트 이름 배열이어야 합니다.")
+        locked.extend(names)
+    locked.extend(args.lock)
+    contact_file = args.contacts or former_contacts
+    if not contact_file and previous_root and (previous_root / "contacts.json").is_file():
+        contact_file = previous_root / "contacts.json"
+    return sorted(set(locked)), contact_file
+
+
+def _prepare_review(args, spec, target, base, checks):
+    locked, contact_file = checks
+    is_base = base is None
+    review_args = (["--size", args.size, "--padding", args.padding] if is_base
+                   else ["--frame", base / "review" / "frame.json"])
+    if spec.get("masks"):
+        review_args.append("--alpha")
+    if locked:
+        write(target / "locks.json", locked)
+        baseline = target.parent / "reuse" / "model.blend" if is_base else base / "model.blend"
+        review_args += ["--baseline", baseline, "--locks", target / "locks.json"]
+    if contact_file:
+        copy(contact_file, target / "contacts.json")
+        review_args += ["--contacts", target / "contacts.json"]
+    pinned = {name: digest(target / name) for name in ("locks.json", "contacts.json")
+              if (target / name).is_file()}
+    return review_args, pinned
+
+
+def _base_inputs(target, inputs):
+    work = target.parent
+    packages = assembly.snapshot(work)
+    frozen = {k.removeprefix("base/"): v for k, v in inputs.items()
+              if k == "base/recipe.lock.json" or k.startswith("base/parts/")}
+    if (frozen or "recipe.lock.json" in packages) and packages != frozen:
+        raise ValueError("처음 선택한 부품 목록이 바뀌었습니다.")
+    for key in packages:
+        copy(work / key, target / key)
+    if packages != assembly.snapshot(target):
+        raise ValueError("부품 복사 중 파일이 변경됐습니다.")
+    reuse = {k.removeprefix("base/"): v for k, v in inputs.items() if k.startswith("base/reuse/")}
+    for name in reuse:
+        copy(work / name, target / name)
+    return packages, reuse
+
+
+def _build_model(exe, target, script, base, inputs):
+    blend = target / "model.blend"
+    if base is None:
+        packages, reuse = _base_inputs(target, inputs)
+        invoke(exe, target / script, ["--out", blend], target, target / "build.log")
+        if packages != assembly.snapshot(target):
+            raise ValueError("제작 중 부품 입력이 변경됐습니다.")
+        if reuse:
+            verify(target, reuse)
+    else:
+        # A script saving to its input must never destroy the verified base.
+        with TemporaryDirectory(prefix=".working-", dir=target) as scratch:
+            source = Path(scratch) / "model.blend"
+            copy(base / "model.blend", source)
+            invoke(exe, target / script, ["--base", source, "--out", blend], target, target / "build.log")
+            if digest(source) != digest(base / "model.blend"):
+                raise ValueError("보강 코드가 --base 입력을 수정했습니다. --out 경로에만 저장하세요.")
+    return blend
+
+
+def _compare_candidate(job, spec, target, audit, parent, label):
+    base, base_label, base_audit = parent
+    review = target / "review"
+    result(job, "base")
+    if audit["frame"] != base_audit["frame"]:
+        raise ValueError("두 검증 장면의 카메라가 다릅니다.")
+    if spec.get("masks"):
+        annotations = "masks/landmarks.json"
+        options = ["--landmarks", str(job / annotations)] if annotations in spec.get("inputs", {}) else []
+        subprocess.run([sys.executable, "-B", str(SCRIPTS / "silhouette.py"), "--base", str(base / "review"),
+                        "--refined", str(review), "--masks", str(job / "masks"),
+                        "--out", str(target / "silhouette.json"), *options], check=True)
+    subprocess.run([sys.executable, "-B", str(SCRIPTS / "compare.py"), "--base", str(base / "review"),
+                    "--refined", str(review), "--reference", str(job / spec["reference"]),
+                    "--labels", base_label, label, "--out", str(target / "compare.html")], check=True)
 
 
 def run(args):
@@ -210,22 +347,11 @@ def run(args):
     label = agent["label"] if args.executed_as != "local" else f"직접 실행 ({stage})"
     if stage == "retry":
         label += " · 재보강"
-    record = work / "result.json"
-    if (job / "final").exists():
-        raise ValueError("이미 최종본이 있습니다. 라이브러리로 새 버전을 만드세요.")
-    if record.exists():
-        try:
-            result(job, stage)
-        except (ValueError, KeyError, OSError, TypeError) as err:
-            if not args.recover:
-                raise ValueError(f"손상된 검증 기록입니다. --recover로 새 버전을 만드세요. {err}")
-        else:
-            raise ValueError("성공한 단계는 그대로 두고 새 단계나 작업으로 진행하세요.")
-    if stage == "retry" and not (job / "refined" / "result.json").exists():
-        raise ValueError("첫 번째 보강을 먼저 실행하세요.")
-    previous_root = None
+    record = _check_attempt(job, stage, args.recover)
+    base = previous_root = None
     if not is_base:
-        base, base_label, base_audit = result(job, "base")
+        parent = result(job, "base")
+        base = parent[0]
         previous_root = result(job, "refined")[0] if stage == "retry" else base
     script = "base.py" if is_base else "refine.py"
     required = [work / script, work / "handoff.md"]
@@ -233,89 +359,29 @@ def run(args):
         raise ValueError(f"{work} 폴더에 {script}와 handoff.md가 필요합니다.")
     if is_base and (args.locks or args.lock) and (spec.get("reuse") or {}).get("mode") not in ("model", "parts"):
         raise ValueError("초안 단계 잠금은 원본 모델이나 부품을 복사할 때 사용하세요.")
-    former_locks = prior_checks(work, "locks.json", args.locks or args.lock, previous_root)
-    former_contacts = prior_checks(work, "contacts.json", args.contacts, previous_root)
+    checks = _review_inputs(args, previous_root)
     exe = blender_exe()
-    i = 1
-    while (work / f"v{i:02d}").exists():
-        i += 1
-    target = work / f"v{i:02d}"
+    number = max(map(_version, work.glob("v*")), default=0) + 1
+    target = work / f"v{number:02d}"
     target.mkdir()
     if record.exists():
         copy(record, target / "previous-result.json")
     for path in required:
         copy(path, target / path.name)
-    if is_base:
-        packages = assembly.snapshot(work)
-        frozen = {k.removeprefix("base/"): v for k, v in spec.get("inputs", {}).items()
-                  if k == "base/recipe.lock.json" or k.startswith("base/parts/")}
-        if (frozen or "recipe.lock.json" in packages) and packages != frozen:
-            raise ValueError("처음 선택한 부품 목록이 바뀌었습니다.")
-        for key in packages:
-            copy(work / key, target / key)
-        if packages != assembly.snapshot(target):
-            raise ValueError("부품 복사 중 파일이 변경됐습니다.")
-        for key in spec.get("inputs", {}):
-            if key.startswith("base/reuse/"):
-                copy(job / key, target / key.removeprefix("base/"))
-    blend = target / "model.blend"
     review = target / "review"
-    review_args = (["--size", args.size, "--padding", args.padding] if is_base
-                   else ["--frame", base / "review" / "frame.json"])
-    if spec.get("masks"):
-        review_args.append("--alpha")
-    # Inherit earlier locks without allowing a later candidate to silently drop any.
-    locked = read(former_locks) if former_locks else []
-    if previous_root and (previous_root / "locks.json").is_file():
-        locked.extend(read(previous_root / "locks.json"))
-    if args.locks:
-        names = read(args.locks)
-        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
-            raise ValueError("잠금 파일은 비어 있지 않은 오브젝트 이름 배열이어야 합니다.")
-        locked.extend(names)
-    locked.extend(args.lock)
-    if locked:
-        write(target / "locks.json", sorted(set(locked)))
-        baseline = work / "reuse" / "model.blend" if is_base else base / "model.blend"
-        review_args += ["--baseline", baseline, "--locks", target / "locks.json"]
-    contact_file = args.contacts or former_contacts
-    if not contact_file and previous_root and (previous_root / "contacts.json").is_file():
-        contact_file = previous_root / "contacts.json"
-    if contact_file:
-        copy(contact_file, target / "contacts.json")
-        review_args += ["--contacts", target / "contacts.json"]
-    if is_base:
-        invoke(exe, target / script, ["--out", blend], target, target / "build.log")
-        if packages != assembly.snapshot(target):
-            raise ValueError("제작 중 부품 입력이 변경됐습니다.")
-        for key, expected in spec.get("inputs", {}).items():
-            if key.startswith("base/reuse/") and digest(target / key.removeprefix("base/")) != expected:
-                raise ValueError(f"재사용한 입력이 실행 중 변경됐습니다  {key}")
-    else:
-        # A script saving to its input must never destroy the verified base.
-        with TemporaryDirectory(prefix=".working-", dir=target) as scratch:
-            source = Path(scratch) / "model.blend"
-            copy(base / "model.blend", source)
-            invoke(exe, target / script, ["--base", source, "--out", blend], target, target / "build.log")
-            if digest(source) != digest(base / "model.blend"):
-                raise ValueError("보강 코드가 --base 입력을 수정했습니다. --out 경로에만 저장하세요.")
+    review_args, pinned = _prepare_review(args, spec, target, base, checks)
+    blend = _build_model(exe, target, script, base, spec.get("inputs", {}))
+    if pinned:
+        verify(target, pinned)
     invoke(exe, SCRIPTS / "review.py", ["--blend", blend, "--out", review, *review_args],
            target, target / "review.log")
+    if pinned:
+        verify(target, pinned)
     audit = checked_audit(target)
     if not is_base:
-        result(job, "base")
-        if audit["frame"] != base_audit["frame"]:
-            raise ValueError("두 검증 장면의 카메라가 다릅니다.")
-        if spec.get("masks"):
-            annotations = "masks/landmarks.json"
-            options = ["--landmarks", str(job / annotations)] if annotations in spec.get("inputs", {}) else []
-            subprocess.run([sys.executable, "-B", str(SCRIPTS / "silhouette.py"), "--base", str(base / "review"),
-                            "--refined", str(review), "--masks", str(job / "masks"),
-                            "--out", str(target / "silhouette.json"), *options], check=True)
-        subprocess.run([sys.executable, "-B", str(SCRIPTS / "compare.py"), "--base", str(base / "review"),
-                        "--refined", str(review), "--reference", str(job / spec["reference"]),
-                        "--labels", base_label, label, "--out", str(target / "compare.html")], check=True)
-    checked_spec(job)
+        _compare_candidate(job, spec, target, audit, parent, label)
+    if checked_spec(job) != spec:
+        raise ValueError("제작 중 작업 설정이 변경됐습니다.")
     if "tri_budget" in spec:
         costs = budget.stage_info(audit, spec, review / "model.glb")
         write(target / "budget.json", costs)
@@ -323,6 +389,9 @@ def run(args):
     files = [p for p in target.rglob("*") if p.is_file() and p.suffix in
              {".blend", ".glb", ".png", ".md", ".html", ".py", ".json"}]
     hashes = {p.relative_to(target).as_posix(): digest(p) for p in files}
+    require_outputs(target, stage, spec, hashes)
+    if any(hashes.get(name) != expected for name, expected in pinned.items()):
+        raise ValueError("검토한 잠금·접합 목록이 저장 전에 변경됐습니다.")
     write(record, dict(run=target.name, label=label, requested=args.executed_as, hashes=hashes,
                        material_review=material_check.VERSION,
                        base_sha256=None if is_base else digest(base / "model.blend"),

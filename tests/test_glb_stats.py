@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe/scripts"))
-from glb_stats import measure
+from glb_stats import encoded_chunks, measure
 
 
 def document():
@@ -41,6 +41,22 @@ class GlbStatsTest(unittest.TestCase):
         blob = encode(document())
         self.path.write_bytes(blob)
         self.assertEqual(measure(self.path), dict(bytes=len(blob), vertices=9, primitives=4))
+
+    def test_encoded_chunks_preserve_declared_length_and_pad_each_part(self):
+        for length in (9, 12):
+            doc = dict(name="본체", buffers=[dict(byteLength=length)])
+            parts = [memoryview(b"abc"), bytearray(b"12345")]
+            meta = ('{"name":"본체","buffers":[{"byteLength":%d}]}' % length).encode()
+            meta += b" " * (-len(meta) % 4)
+            expected = (struct.pack("<4sIII4s", b"glTF", 2, 40 + len(meta), len(meta), b"JSON")
+                        + meta + struct.pack("<I4s", 12, b"BIN\0") + b"abc\x0012345\x00\x00\x00")
+            with self.subTest(length=length):
+                self.assertEqual(b"".join(encoded_chunks(doc, parts)), expected)
+                self.assertEqual(doc["buffers"][0]["byteLength"], length)
+
+    def test_encoder_rejects_nonfinite_json(self):
+        with self.assertRaises(ValueError):
+            encoded_chunks(dict(buffers=[dict(byteLength=4)], value=float("nan")), [b"data"])
 
     def test_invalid_container(self):
         blob = encode(document())

@@ -140,19 +140,11 @@ def _compact(doc, images, nodes, links):
 
 
 def _write(stream, doc, parts):
-    meta = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-    meta += b" " * (-len(meta) % 4)
-    size = doc["buffers"][0]["byteLength"]
-    stream.write(struct.pack("<4sIII4s", b"glTF", 2, 28 + len(meta) + size, len(meta), b"JSON"))
-    stream.write(meta)
-    stream.write(struct.pack("<I4s", size, b"BIN\0"))
-    for data in parts:
-        stream.write(data)
-        stream.write(bytes(-len(data) % 4))
+    stream.writelines(glb_stats.encoded_chunks(doc, parts))
 
 
 def _validate(path, original, expected, parts, images, nodes, ids):
-    doc, size, total = glb_stats.document(path)
+    doc, size, total, stats = glb_stats.measured_document(path)
     _check(doc == expected and mesh_batch._metadata(doc) == mesh_batch._metadata(original),
            "공유 메시의 노드, 변환 또는 재질 검증 실패")
     with path.open("rb") as stream:
@@ -181,6 +173,7 @@ def _validate(path, original, expected, parts, images, nodes, ids):
         _check(_layout(rows, ids) == _layout(source, ids)
                and _differences(rows, source, node.get("translation", ZERO)) == set(),
                "공유 메시의 월드 좌표, 삼각형 순서, 법선 또는 UV 검증 실패")
+    return stats
 
 
 def share(source: Path, dest: Path) -> dict:
@@ -198,10 +191,10 @@ def share(source: Path, dest: Path) -> dict:
             else:
                 with source.open("rb") as src:
                     shutil.copyfileobj(src, stream)
-        after = glb_stats.measure(dest)
         if links:
-            _validate(dest, doc, out, parts, images, nodes, ids)
+            after = _validate(dest, doc, out, parts, images, nodes, ids)
         else:
+            after = glb_stats.measure(dest)
             _check(digest(source) == digest(dest), "공유 대상이 없는 원본 GLB 복사 검증 실패")
         return dict(groups=groups, duplicate_nodes=len(links), meshes_before=len(nodes),
                     meshes_after=len(nodes) - len(links), bytes_before=before["bytes"],

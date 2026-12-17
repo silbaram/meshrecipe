@@ -2,9 +2,7 @@
 import argparse
 from collections import Counter
 from hashlib import sha256
-import json
 from pathlib import Path
-import struct
 import sys
 from tempfile import TemporaryDirectory
 
@@ -25,6 +23,15 @@ def check(ok, reason):
 
 def views(path):
     doc, binary, total = glb_stats.document(path)
+    return doc, _parts(path, doc, binary, total)
+
+
+def measured_views(path):
+    doc, binary, total, stats = glb_stats.measured_document(path)
+    return doc, _parts(path, doc, binary, total), stats
+
+
+def _parts(path, doc, binary, total):
     length = doc["buffers"][0]["byteLength"]
     with path.open("rb") as stream:
         stream.seek(total - binary)
@@ -36,7 +43,7 @@ def views(path):
         check(view["buffer"] == 0 and start % 4 == 0 and 0 <= start < end <= len(data),
               "GLB bufferView 범위 오류")
         parts.append(data[start:end])
-    return doc, parts
+    return parts
 
 
 def inspect(doc):
@@ -131,15 +138,9 @@ def pack(path, doc, parts):
         view.update(byteOffset=size, byteLength=len(data))
         size += len(data) + (-len(data) % 4)
     doc["buffers"][0]["byteLength"] = size
-    meta = json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-    meta += b" " * (-len(meta) % 4)
+    chunks = glb_stats.encoded_chunks(doc, parts)
     with path.open("xb") as out:
-        out.write(struct.pack("<4sIII4s", b"glTF", 2, 28 + len(meta) + size, len(meta), b"JSON"))
-        out.write(meta)
-        out.write(struct.pack("<I4s", size, b"BIN\0"))
-        for data in parts:
-            out.write(data)
-            out.write(bytes(-len(data) % 4))
+        out.writelines(chunks)
 
 
 def load_scene(path):
@@ -230,8 +231,8 @@ def main():
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:])
     src, out = args.source, args.out
     check(bpy.app.background and all(p.name == "build.log" for p in out.iterdir()), "새 작업 폴더가 필요합니다.")
-    source_sha, before = digest(src), glb_stats.measure(src)
-    doc, parts = views(src)
+    source_sha = digest(src)
+    doc, parts, before = measured_views(src)
     bindings, objects = inspect(doc)
     triangles = sum(n * count for (n, _), count in objects.items())
     check(triangles and (args.budget is None or triangles <= args.budget),
@@ -251,9 +252,10 @@ def main():
             pack(candidate, doc, parts)
         else:
             copy(src, candidate)
-        after = glb_stats.measure(candidate)
+        actual, binary, total, after = glb_stats.measured_document(candidate)
         check(after["bytes"] <= before["bytes"], "재포장한 GLB 용량이 증가해 원본을 유지합니다.")
-        check(views(candidate) == (doc, parts), "GLB 메타데이터 또는 버퍼 검증 실패")
+        check((actual, _parts(candidate, actual, binary, total)) == (doc, parts),
+              "GLB 메타데이터 또는 버퍼 검증 실패")
         result = reimport(candidate, objects, rows, source)
         check(source_sha == digest(src), "작업 중 원본 GLB가 변경되었습니다.")
         candidate.rename(out / "model.glb")
