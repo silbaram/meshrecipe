@@ -1,7 +1,7 @@
 """Export and independently reimport static GLBs in one disposable Blender process."""
 import argparse
 from collections import Counter, defaultdict
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -126,8 +126,75 @@ def portable_paths(files):
     return patch.object(export_fbx_bin, "_gen_vid_path", relative)
 
 
+def corner_basis(points, uv, normals, corners):
+    """Reconstruct only missing MikkTSpace corners from the same triangle's UV derivatives."""
+    tri = corners // 3
+    p = points.reshape(-1, 3, 3)[tri].astype(np.float64)
+    q = uv.reshape(-1, 3, 2)[tri].astype(np.float64)
+    a, b = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+    u, v = q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]
+    det = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+    if np.any(np.abs(det) <= 1e-12):
+        return None
+    du = (a * v[:, 1:] - b * u[:, 1:]) / det[:, None]
+    dv = (b * u[:, :1] - a * v[:, :1]) / det[:, None]
+    n = normals[corners].astype(np.float64)
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    t = du - n * np.sum(n * du, axis=1, keepdims=True)
+    length = np.linalg.norm(t, axis=1, keepdims=True)
+    if np.any(length <= 1e-12):
+        return None
+    t /= length
+    bitangent = np.cross(n, t)
+    orientation = np.sum(bitangent * dv, axis=1, keepdims=True)
+    if not np.isfinite(orientation).all() or np.any(np.abs(orientation) <= 1e-12):
+        return None
+    return t, bitangent * np.sign(orientation)
+
+
+@contextmanager
+def repaired_layers(repairs):
+    """Replace sparse entries at export time. Blender loop tangents are read-only."""
+    if not repairs:
+        yield
+        return
+    from io_scene_fbx import export_fbx_bin as fbx
+    write_mesh = fbx.fbx_data_mesh_elements
+    write_array = fbx.elem_data_single_float64_array
+    pending = set(repairs)
+
+    def emit(root, obj, scene, done):
+        key, mesh, _ = scene.data_meshes[obj]
+        if key in done or mesh not in repairs:
+            return write_mesh(root, obj, scene, done)
+        check(not obj.use_bake_space_transform(scene), "탄젠트 보정은 메시 로컬 좌표가 필요합니다.")
+        indices, (tangent, bitangent) = repairs[mesh]
+        layers = {b"Tangents": tangent, b"Binormals": bitangent}
+
+        def array(parent, name, values):
+            if name in layers:
+                vectors = np.array(values, dtype=np.float64, copy=True).reshape(-1, 3)
+                check(len(vectors) == len(mesh.loops), "FBX 탄젠트 레이어 크기 불일치")
+                vectors[indices] = layers.pop(name)
+                check(np.isfinite(vectors).all() and np.allclose(np.linalg.norm(vectors, axis=1), 1, atol=1e-5),
+                      "유효하지 않은 FBX 탄젠트 레이어")
+                values = vectors.ravel()
+            return write_array(parent, name, values)
+
+        with patch.object(fbx, "elem_data_single_float64_array", array):
+            result = write_mesh(root, obj, scene, done)
+        check(not layers, "FBX 탄젠트 또는 바이노멀 보정 누락")
+        pending.discard(mesh)
+        return result
+
+    with patch.object(fbx, "fbx_data_mesh_elements", emit):
+        yield
+    check(not pending, "FBX 탄젠트 보정 대상 메시 누락")
+
+
 def tangent_check():
     """Only export a tangent layer when every mesh has a usable basis."""
+    repairs = {}
     checked = set()
     for obj in bpy.context.scene.objects:
         mesh = obj.data
@@ -135,22 +202,33 @@ def tangent_check():
             continue
         checked.add(mesh)
         if len(mesh.uv_layers) != 1:
-            return False, "requires_one_uv"
+            return False, "requires_one_uv", {}
         uv = _buffer(mesh.uv_layers[0].uv, "vector", 2).reshape(-1, 3, 2)
         a, b = uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
         if np.any(np.abs(a[:, 0]*b[:, 1] - a[:, 1]*b[:, 0]) <= 1e-12):
-            return False, "degenerate_uv"
+            return False, "degenerate_uv", {}
         try:
             mesh.calc_tangents()
             t = _buffer(mesh.loops, "tangent", 3)
             n = _buffer(mesh.corner_normals, "vector", 3)
-            if not np.isfinite(t).all() or np.any(np.linalg.norm(np.cross(n, t), axis=1) < .99):
-                return False, "invalid_basis"
+            b = _buffer(mesh.loops, "bitangent", 3)
+            cross = np.cross(n, t)
+            valid = (np.isfinite(t).all(axis=1) & np.isfinite(b).all(axis=1)
+                     & (np.linalg.norm(cross, axis=1) >= .99)
+                     & (np.abs(np.sum(cross * b, axis=1)) >= .99))
+            corners = np.flatnonzero(~valid)
+            if len(corners):
+                xyz = _buffer(mesh.vertices, "co", 3)
+                indices = _buffer(mesh.loops, "vertex_index", 1, np.int32).ravel()
+                basis = corner_basis(xyz[indices], uv, n, corners)
+                if basis is None:
+                    return False, "invalid_basis", {}
+                repairs[mesh] = corners, basis
         except RuntimeError:
-            return False, "unsupported_basis"
+            return False, "unsupported_basis", {}
         finally:
             mesh.free_tangents()
-    return True, "verified"
+    return True, "repaired" if repairs else "verified", repairs
 
 
 def export(src, folder):
@@ -175,8 +253,9 @@ def export(src, folder):
           "GLB 노드 이름 또는 메시 공유 불일치")
     files, bindings = prepare_media(doc, parts, slots, before[2], folder)
     path = folder / "model.fbx"
-    tangents, basis = tangent_check()
-    with portable_paths(files):
+    tangents, basis, repairs = tangent_check()
+    repaired = sum(len(indices) for indices, _ in repairs.values())
+    with portable_paths(files), repaired_layers(repairs):
         check("FINISHED" in bpy.ops.export_scene.fbx(
             filepath=str(path), object_types={"MESH"}, use_mesh_modifiers=False, bake_anim=False,
             mesh_smooth_type="FACE", use_tspace=tangents, path_mode="COPY", embed_textures=True), "FBX 내보내기 실패")
@@ -209,7 +288,7 @@ def export(src, folder):
     if any(not row["embedded"] for row in textures):
         warnings.append("금속도·거칠기 맵은 별도 제공됩니다. bindings의 이미지에서 G는 거칠기, B는 금속도입니다.")
     return dict(passed=True, source_sha256=source_sha, fbx_sha256=digest(path), smoothing="FACE",
-                export_tangents=tangents, tangent_check=basis,
+                export_tangents=tangents, tangent_check=basis, repaired_corners=repaired,
                 before=before[3], after=after[3], **after[3], textures=textures, bindings=bindings,
                 metrics=metrics, warnings=warnings, checks=dict(world_corners=True, uv=True,
                 normal_directions=True, face_materials=True, mesh_sharing=True,

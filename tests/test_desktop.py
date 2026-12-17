@@ -44,6 +44,23 @@ class DesktopTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
 
+    def test_part_matching_preserves_meshes_for_slot_readback(self):
+        def mesh(name):
+            return SimpleNamespace(get_name=lambda: 'MR_Part_' + name,
+                                   get_path_name=lambda: '/Game/' + name,
+                                   get_bounds=lambda: SimpleNamespace(origin=(0, 0, 0)))
+        parts = [mesh('Arm'), mesh('Head')]
+        rows = [dict(name=name, center=[0, 0, 0]) for name in ('Head', 'Arm')]
+        original = list(parts)
+        with patch.object(ue, 'bind') as bind, patch.object(ue, 'vector', list):
+            mapping = ue.match_parts(rows, parts, {})
+            self.assertEqual(parts, original)
+            self.assertEqual([r['asset'] for r in mapping], ['/Game/Head', '/Game/Arm'])
+            self.assertEqual([c.args[0] for c in bind.call_args_list], original[::-1])
+            with self.assertRaisesRegex(RuntimeError, 'Part name not unique'):
+                ue.match_parts([rows[0], rows[0]], parts, {})
+            self.assertEqual(parts, original)
+
     def test_thresholds(self):
         for engine in ("godot","unity","unreal"):
             for n in (1,10,49,50,100):
@@ -303,10 +320,19 @@ class DesktopTest(unittest.TestCase):
         checks.update(pivots=0,colliders=0,images=[dict(view=v,lod=l,passed=True) for v in range(3) for l in range(4)])
         return dict(engine="Unity",gpu="3070",version="1",renderer="test",resolution=[1920,1080],vsync=0,
                     recommended_mode="combined",recommended_copies=100,status="passed_without_memory",
-                    source_manifest_sha256=digest(self.root/"manifest.json"),lod_bias=1,native_lod_order=check.ORDER,
+                    source_manifest_sha256=digest(self.root/"manifest.json"),lod_bias=1,srp_batcher=True,native_lod_order=check.ORDER,
                     checks=checks,results=[dict(copies=n,mode=m,draws=1,frames=120,frame_ms=[2]*120,p95_ms=2,
                                                fps=500,lod=2 if m in ("lod","combined") else 0)
                                            for n,m in check.MATRIX])
+
+    def test_unity_summary_rejects_mixed_srp_settings(self):
+        a = self.unity_report()
+        b = dict(a, srp_batcher=False)
+        with self.assertRaisesRegex(ValueError, "batching settings"):
+            check.summary([a, b])
+        del b["srp_batcher"]
+        with self.assertRaisesRegex(ValueError, "batching settings"):
+            check.summary([a, b])
 
     def test_deferred_image_review_requires_original_hashes(self):
         runs = self.root/"Runs"

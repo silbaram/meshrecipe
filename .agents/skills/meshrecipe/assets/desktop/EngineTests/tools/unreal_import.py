@@ -303,14 +303,16 @@ def vector(v):
 def match_parts(rows, meshes, materials):
     if len(meshes) != len(rows):
         raise RuntimeError(f'Expected {len(rows)} physics parts, found {len(meshes)}')
+    # Keep the imported mesh inventory intact for the slot snapshot after binding.
+    remaining = list(meshes)
     mapping = []
     for row in rows:
         name = key(row['name'])
-        matches = [m for m in meshes if key(m.get_name()) in (name, 'mrpart' + name)]
+        matches = [m for m in remaining if key(m.get_name()) in (name, 'mrpart' + name)]
         if len(matches) != 1:
             raise RuntimeError('Part name not unique: ' + row['name'])
         mesh = matches[0]
-        meshes.remove(mesh)
+        remaining.remove(mesh)
         bind(mesh, materials)
         mapping.append({'name': row['name'], 'asset': mesh.get_path_name(),
                         'source': row['center'], 'actual': vector(mesh.get_bounds().origin)})
@@ -379,6 +381,9 @@ def run(config, report):
                    ue_floor_material=floor.get_path_name(), ue_mask_material=mask.get_path_name(),
                    ue_materials=[m.get_path_name() for m in materials.values()],
                    ue_screen_sizes=sizes, ue_import_id=RUN_ID, results_root='Runs/Unreal')
+    expected = runtime['ue_levels'] + [runtime['ue_native_lod']] + [row['asset'] for row in mapping]
+    if len(set(expected)) != len(expected) or set(runtime['ue_slots']) != set(expected):
+        raise RuntimeError('Material slot inventory incomplete before editor restart')
     save_json('candidate.json', runtime)
     report.update(passed=True, part_count=len(mapping), coordinate_mean_square_error_cm2=error,
                   ue_permutation=perm, ue_signs=signs, native_lods=len(sizes),

@@ -17,7 +17,8 @@ import game_profiles
 ADAPTERS = SKILL / "assets/desktop"
 TEMPLATE_HASH = "d9d26a6a99b422213d2ba762b4b5dec06391a017259076aa7f214ca0de8fa023"
 UNITY = "MeshRecipeUnity/Assets"
-PREPARED_HASH = "c1e3554899fb234e801f691bbafa593336c854da19240e8736ed0135878df5f8"
+PREPARED_HASH = "94497d7ef33118675c069d594d395032b62113d687f793e758b409af2349bf2b"
+LEGACY_PREPARED_HASH = "c1e3554899fb234e801f691bbafa593336c854da19240e8736ed0135878df5f8"
 
 
 def put(src, dest, expected=None):
@@ -42,7 +43,7 @@ def foundation(template, dest):
             raise ValueError(name)
         put(template/name, dest/name)
         receipt.update(f"{name} {digest(dest/name)}\n".encode())
-    if receipt.hexdigest() not in (TEMPLATE_HASH, PREPARED_HASH):
+    if receipt.hexdigest() not in (TEMPLATE_HASH, PREPARED_HASH, LEGACY_PREPARED_HASH):
         raise ValueError("MR-Dev 원본 프로젝트 설정, 빈 맵 또는 메모리 도구가 다릅니다.")
     # Only the isolated test project uses this controlled renderer and LOD bias.
     settings = dest/"MeshRecipeUnity/ProjectSettings"
@@ -51,7 +52,8 @@ def foundation(template, dest):
     quality = settings/"QualitySettings.asset"
     quality.write_bytes(quality.read_bytes().replace(b"    lodBias: 2", b"    lodBias: 1"))
     pipeline = dest/UNITY/"Settings/PC_RPAsset.asset"
-    pipeline.write_bytes(pipeline.read_bytes().replace(b"  m_UseSRPBatcher: 1", b"  m_UseSRPBatcher: 0"))
+    # URP restores this serialized setting when rendering, even after an Awake override.
+    pipeline.write_bytes(pipeline.read_bytes().replace(b"  m_UseSRPBatcher: 0", b"  m_UseSRPBatcher: 1"))
     put(dest/"Native/MeshRecipeDxgi.dll", dest/UNITY/"Plugins/x86_64/MeshRecipeDxgi.dll")
 
 

@@ -25,6 +25,7 @@ public class MeshRecipeRunner : MonoBehaviour {
         public string status="running", memory_metric="DXGI IDXGIAdapter3 QueryVideoMemoryInfo LOCAL CurrentUsage for this process; sample end; graphics_memory_mib is a separate Unity driver allocation estimate", draw_metric="ProfilerRecorder Draw Calls Count; includes shadow passes";
         public int[] resolution=new[]{1920,1080}; public int vsync=0; public bool ray_tracing=false, dlss=false;
         public float lod_bias;
+        public bool srp_batcher;
         public Checks checks=new Checks(); public List<Row> results=new List<Row>(); public List<string> errors=new List<string>();
     }
     class Part { public Mesh mesh; public Material[] materials; public Matrix4x4 matrix; }
@@ -48,7 +49,7 @@ public class MeshRecipeRunner : MonoBehaviour {
 
     void Awake() {
         Application.runInBackground=true; QualitySettings.vSyncCount=0; Application.targetFrameRate=-1;QualitySettings.lodBias=1;QualitySettings.maximumLODLevel=0;
-        QualitySettings.antiAliasing=0; GraphicsSettings.useScriptableRenderPipelineBatching=false;
+        QualitySettings.antiAliasing=0;
         Application.logMessageReceived+=(message,trace,type)=> { if(type==LogType.Error||type==LogType.Exception) { report.errors.Add(message+"\n"+trace); } };
     }
     void Update() {
@@ -99,12 +100,18 @@ public class MeshRecipeRunner : MonoBehaviour {
         MakeStudio(); yield return null;
         draws=ProfilerRecorder.StartNew(ProfilerCategory.Render,"Draw Calls Count",1);
         if(!draws.Valid) { Fail("Draw Calls Count profiler metric unavailable"); yield break; }
-        report.checks.adjustments=new[]{"URP materials rebuilt; metallic B -> R, smoothness 1-G -> A", "Native LODGroup for ordinary meshes; explicit GPU instancing grouped by LOD; template LOD bias reset to 1", "Pivot hierarchy reconstructed from manifest; cylinders represented by 32-sided convex MeshCollider", "Native FBX coordinate signs inferred from named LOD0 bounds; placement and physics use generated prefabs", "Standalone Development Player, D3D11, URP SRP/GPU resident/dynamic batching disabled; explicit instancing only in its test modes"};
+        report.checks.adjustments=new[]{"URP materials rebuilt; metallic B -> R, smoothness 1-G -> A", "Native LODGroup for ordinary meshes; explicit GPU instancing grouped by LOD; template LOD bias reset to 1", "Pivot hierarchy reconstructed from manifest; cylinders represented by 32-sided convex MeshCollider", "Native FBX coordinate signs inferred from named LOD0 bounds; placement and physics use generated prefabs", "Standalone Development Player, D3D11, URP SRP Batcher enabled, GPU resident drawer and dynamic batching disabled; explicit instancing only in its test modes"};
         yield return TestRawImport();
         yield return TestQuality();
         yield return TestPhysics();
         foreach(int n in new[]{1,10,50,100}) foreach(string mode in new[]{"base","lod","instanced","combined"}) {
             Arrange(n,mode); yield return Settle(1.2f,40);
+            // URP applies the active pipeline asset during rendering. Inspect it after warm-up.
+            report.srp_batcher=GraphicsSettings.useScriptableRenderPipelineBatching;
+            if(!report.srp_batcher) {
+                Fail("SRP Batcher is off. Regenerate the desktop project with the current PC pipeline asset.");
+                yield break;
+            }
             var times=new List<double>(); double totalDraws=0,begin=Time.realtimeSinceStartupAsDouble,prev=begin,now;
             do {
                 yield return new WaitForEndOfFrame(); now=Time.realtimeSinceStartupAsDouble;

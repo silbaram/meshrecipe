@@ -147,8 +147,9 @@ def validate(engine, path, manifest, signature, gpu):
 
 def summary(reports):
     require(len({(a["gpu"], a.get("version",a.get("godot")), a["renderer"],
-                  a.get("driver"),a.get("source_manifest_sha256",a.get("manifest_sha256"))) for a in reports})==1,
-            "Incompatible versions, GPUs or projects")
+                  a.get("driver"), a.get("srp_batcher"),
+                  a.get("source_manifest_sha256",a.get("manifest_sha256"))) for a in reports})==1,
+            "Incompatible versions, GPUs, batching settings or projects")
     groups = {key: [] for key in MATRIX}
     for report in reports:
         for row in report["results"]:
@@ -387,6 +388,10 @@ def series(engine, args, out, session, original):
         evidence.extend([sample,check_unreal_policy(sample,first["gpu"],signature)])
         result["policy_sample"] = sample.relative_to(ROOT).as_posix()
     elif engine=="Unity":
+        # Receipts from older releases did not record the effective SRP state.
+        if args.run:
+            require(all(r.get("srp_batcher") is True for r in reports), "Unity SRP Batcher is disabled or unreported")
+        result["srp_batcher"] = first.get("srp_batcher")
         placement=read(SOURCE/"unity.json")["placement"]
         require(all((r["recommended_mode"],r["recommended_copies"])==(placement["mode"],placement["copies"])
                     for r in reports), "Unexpected Unity placement mode")

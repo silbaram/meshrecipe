@@ -115,6 +115,48 @@ else:
     batch = ["--glb", source, plain, one_uv, "--out", *dirs, single]
     invoke(exe, worker, batch, root, root / "batch.log")
     assert read(single / "fbx.json")["export_tangents"] is True
+    # Exercise the same exporter with a missing Mikk corner on each mesh.
+    repair = root / "repair.py"
+    repair.write_text("""
+import os, sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ['MESHRECIPE_SCRIPTS'])
+import game_fbx as f, numpy as np
+from io_scene_fbx import parse_fbx
+points = np.eye(3)
+points[:, 2] = 0
+normals = np.tile([0., 0., 1.], (3, 1))
+uv = points[:, :2].copy()
+for sign in (1, -1):
+    uv[1, 1] = sign
+    t, b = f.corner_basis(points, uv, normals, np.array([0]))
+    assert np.allclose(t, [[1, 0, 0]]) and np.allclose(b, [[0, sign, 0]])
+assert f.corner_basis(points, uv * 0, normals, np.array([0])) is None
+assert f.corner_basis(points * 0, uv, normals, np.array([0])) is None
+real_buffer = f._buffer
+def missing(items, field, width, *args):
+    data = real_buffer(items, field, width, *args)
+    if field == "tangent":
+        data[0] = 0
+    return data
+f._buffer = missing
+src, target = map(Path, sys.argv[sys.argv.index('--') + 1:])
+report = f.export(src, target)
+assert report['tangent_check'] == 'repaired' and report['repaired_corners'] == report['meshes']
+tree, _ = parse_fbx.parse(str(target/'model.fbx'))
+def vectors(elem):
+    if elem.id in (b'Tangents', b'Binormals'):
+        yield np.asarray(elem.props[0]).reshape(-1, 3)
+    for child in elem.elems:
+        yield from vectors(child)
+layers = list(vectors(tree))
+assert len(layers) == 2 * report['meshes']
+assert all(np.allclose(np.linalg.norm(v, axis=1), 1., atol=1e-5) for v in layers)
+""", encoding="utf-8")
+    fixed = root / "fixed"
+    fixed.mkdir()
+    invoke(exe, repair, [one_uv, fixed], root, root / "repair.log")
     assert b"LayerElementTangent" in (single / "model.fbx").read_bytes()
     for folder, src in zip(dirs, (source, plain)):
         receipt = read(folder / "fbx.json")

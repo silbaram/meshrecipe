@@ -59,7 +59,7 @@ def verify_assets(ue, runtime, report):
     parts = [x['asset'] for x in runtime['ue_parts']]
     meshes = runtime['ue_levels'] + parts + [runtime['ue_native_lod']]
     if (len(parts) != len(runtime['node_metadata']) or len(runtime['ue_levels']) != len(expected)
-            or len(set(meshes)) != len(meshes)):
+            or len(set(meshes)) != len(meshes) or set(runtime['ue_slots']) != set(meshes)):
         raise RuntimeError('Imported mesh inventory does not match source')
     for path in meshes:
         mesh = load(path, ue.StaticMesh)
