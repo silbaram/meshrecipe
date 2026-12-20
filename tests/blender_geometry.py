@@ -145,6 +145,14 @@ def test_scene_units(work):
     units = bpy.context.scene.unit_settings
     units.system, units.scale_length = "NONE", .001
     assert qa.meters_per_unit(bpy.context.scene) == 1.0
+    assert review.anchor_positions([], 1.0) == {}
+    for names in ([a.name], ["Missing.Anchor"]):
+        try:
+            review.anchor_positions(names, 1.0)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Only named Empties may be anchors")
     units.system = "METRIC"
     original = review.protected_state([a.name])
     units.scale_length = .002
@@ -157,6 +165,7 @@ def test_scene_units(work):
     save(work / "millimeters.blend")
     review.write_json(work / "mm.json", [dict(a="A", b="B", tolerance=.1)])
     audit = run_review(work, "millimeters.blend", "mm", "--contacts", work / "mm.json")
+    assert not (work / "mm" / "anchors.json").exists()
     pair, = audit["contacts"]
     assert pair["status"] == "gap" and pair["tolerance"] == .1, pair
     assert abs(pair["gap_estimate"] - 2) < 1e-5 and len(audit["warnings"]) == 1

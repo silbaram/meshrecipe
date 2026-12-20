@@ -31,9 +31,10 @@ def arguments(commands):
     p.add_argument("--godot", action="store_true", help="Godot 4 데모와 측정 프로젝트 포함")
     p.add_argument("--verify-godot", type=Path, metavar="EXE", help="Godot 실행 파일로 화면·전환·물리 검사 후 발행")
     p.add_argument("--preset", choices=("godot", "unity", "unreal", "all"), help="엔진별 패키지와 가져오기 설정")
-    p.add_argument("--copies", type=int, default=1, help="장면에서 예상하는 동일 모델 배치 수")
+    profiles = " (--preset 또는 Godot 출력에서만 사용)"
+    p.add_argument("--copies", type=int, default=1, help="장면에서 예상하는 동일 모델 배치 수" + profiles)
     p.add_argument("--instancing", choices=("auto", "on", "off"), default="auto",
-                   help="엔진별 인스턴싱 기본값 또는 수동 지정")
+                   help="엔진별 인스턴싱 기본값 또는 수동 지정" + profiles)
     p.add_argument("--groups", type=Path, help="가동부별 노드 목록 및 선택적 축과 중심 힌트 JSON")
     p.add_argument("--pivots", action="store_true", help="가동부별 회전 중심 계산")
     p.add_argument("--colliders", action="store_true", help="고정 충돌체와 가동부별 상자·원통 생성")
@@ -217,10 +218,17 @@ def build(args, exe, invoke, temp, stage):
         if mapped:
             resident[set_id if manifest["shared_materials"] else i] = mip_bytes
         path, shared = _pack_mesh(raw, folder, keep, temp / f"batch{i}.glb")
+        doc, _, _, storage = glb_stats.measured_document(path)
         entry = dict(lod=i, glb=f"{name}/model.glb", glb_sha256=digest(path), min_pixels=minimum,
                      material_set=set_id,
                      requested_ratio=ratio, **audit, objects=shared["meshes_before"],
-                     meshes=shared["meshes_after"], **glb_stats.measure(path))
+                     meshes=shared["meshes_after"], **storage)
+        if parts_plan:
+            entry.update(game_parts.triangle_counts(doc, parts_plan["groups"], count))
+            if i == 0:
+                indices = {doc["nodes"][ref]["name"]: j for j, ref in enumerate(doc["scenes"][0]["nodes"])}
+                for group in parts_plan["groups"]:
+                    group["node_indices"] = [indices[n] for n in group["nodes"]]
         manifest["levels"].append(entry)
     manifest["reuse_material_sets"] = manifest["shared_materials"]
     manifest["shared_materials"] = manifest["shared_materials"] and len(material_sets) == 1
@@ -231,10 +239,7 @@ def build(args, exe, invoke, temp, stage):
                                           resident_sets=len(resident), resident_rgba8_mips=total,
                                           exceeds_source_set=total > initial)
     if parts_plan:
-        doc = glb_stats.document(stage / manifest["levels"][0]["glb"])[0]
-        indices = {doc["nodes"][ref]["name"]: i for i, ref in enumerate(doc["scenes"][0]["nodes"])}
-        for group in parts_plan["groups"]:
-            group["node_indices"] = [indices[n] for n in group["nodes"]]
+        parts_plan["group_triangles_include_children"] = False
         manifest["parts"] = parts_plan
     _verify_exports(stage, manifest["levels"], args.fbx, exe, invoke, temp)
     if args.godot:

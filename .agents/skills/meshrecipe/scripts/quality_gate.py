@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 
 import material_check
-from records import ROUTES, STAGES, VIEWS, digest, read, result
+from records import ROUTES, STAGES, VIEWS, delivery_sources, digest, read, result
 
 
 def collect(job):
@@ -35,6 +35,8 @@ def stage_summary(stage, verified, requested=()):
     rows = {m["name"]: m for m in source["meshes"]}
     report = dict(stage=stage, directory=str(path), label=label,
                   meters_per_unit=audit.get("meters_per_unit"), warnings=audit["warnings"])
+    if audit.get("save_notice"):
+        report["save_notice"] = audit["save_notice"]
     if requested:
         missing = sorted(set(requested) - rows.keys())
         if missing:
@@ -98,6 +100,8 @@ def evidence(job, valid, skipped):
                    contacts=audit.get("contacts", []), geometry_checked=rt.get("geometry_checked_parts"))
         if (path / "silhouette.json").exists():
             row["silhouette"] = _silhouette_summary(path)
+        if audit.get("save_notice"):
+            row["save_notice"] = audit["save_notice"]
         summary[s] = row
     return dict(evidence=fingerprint, candidates=summary, excluded=skipped)
 
@@ -186,9 +190,10 @@ def selection(job, *, legacy_stage=None):
         raise ValueError("채택 기록이 없습니다. 이전 형식의 작업은 --stage로 채택 단계를 지정하세요.")
     if stage not in valid:
         raise ValueError(f"검증된 채택 단계가 없습니다  {stage}")
-    root = valid[stage][0]
-    for src in (root / "model.blend", *(root / "review" / n for n in
-                                        ("model.glb", "audit.json", "angle.png"))):
-        if digest(final / src.name) != digest(src):
-            raise ValueError(f"채택 단계와 최종 파일이 다릅니다  {src.name}")
+    files = delivery_sources(valid[stage][0])
+    if "anchors.json" not in files and (final / "anchors.json").exists():
+        raise ValueError("채택 단계에 없는 anchors.json이 최종 폴더에 있습니다.")
+    for name, src in files.items():
+        if digest(final / name) != digest(src):
+            raise ValueError(f"채택 단계와 최종 파일이 다릅니다  {name}")
     return stage, valid, fingerprint

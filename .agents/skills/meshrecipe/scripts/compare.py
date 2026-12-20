@@ -9,6 +9,7 @@ from pathlib import Path
 from string import Template
 
 import material_check
+from records import read
 
 
 FACES = {"front": "정면", "left": "좌측면", "right": "우측면", "back": "후면"}
@@ -16,7 +17,8 @@ VIEWS = {**FACES, "angle": "사선", "roundtrip": "GLB 재입력"}
 IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg"}
 
 
-def embed(path: Path, dimensions: tuple[int, int] | None = None) -> tuple[str, tuple[int, int] | None]:
+def embed(path: Path, dimensions: tuple[int, int] | None = None, *,
+          capture=False) -> tuple[str, tuple[int, int] | None]:
     """원본 바이트를 그대로 넣고 렌더 PNG의 가로·세로 크기를 확인한다."""
     kind = IMAGE_TYPES.get(path.suffix.lower())
     if not path.is_file():
@@ -31,6 +33,9 @@ def embed(path: Path, dimensions: tuple[int, int] | None = None) -> tuple[str, t
             raise ValueError(f"렌더 크기가 다릅니다  {path}  {size}  필요 크기 {dimensions}")
     elif kind != "jpeg" or not data.startswith(b"\xff\xd8\xff"):
         raise ValueError(f"PNG 또는 JPEG 이미지를 확인해 주세요  {path}")
+    # Captures may be picked up while the game is still writing the file.
+    if capture and not data.endswith(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82" if kind == "png" else b"\xff\xd9"):
+        raise ValueError(f"게임 캡처의 끝부분이 누락되었습니다  {path}")
     encoded = base64.b64encode(data).decode("ascii")
     return f"data:image/{kind};base64,{encoded}", size
 
@@ -48,12 +53,56 @@ def references(path: Path) -> dict[str, str]:
     return result
 
 
+def game_views(path: Path, labels: list[str]) -> str:
+    """Embed independent screenshots. Never pair them with a model render."""
+    rows = read(path, unique=True)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("게임 시점 목록이 필요합니다.")
+    names = set()
+    parts = ['<section id="game" aria-labelledby="game-title"><h2 id="game-title">게임 화면 비교</h2>',
+             '<p>직접 캡처한 화면입니다. 카메라와 이동 위치가 같은지 확인한 뒤 가림을 비교하세요. '
+             '형상 검사 결과에는 반영되지 않습니다.</p>']
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() - {"name", "caption", "base", "refined"}:
+            raise ValueError("게임 시점에는 name, caption, base, refined만 지정하세요.")
+        name, caption = row.get("name"), row.get("caption", "")
+        if (not isinstance(name, str) or not name.strip() or name.strip() in names
+                or not isinstance(caption, str)):
+            raise ValueError("게임 시점의 이름은 중복 없이, 설명은 문자열로 지정하세요.")
+        names.add(name.strip())
+        parts.append(f'<article><h3>{html.escape(name)}</h3>')
+        if caption:
+            parts.append(f'<p>{html.escape(caption)}</p>')
+        parts.append('<div class="captures">')
+        for side, key, label in zip("AB", ("base", "refined"), labels):
+            value = row.get(key)
+            title = html.escape(f"{side} · {label}")
+            parts.append(f'<figure><figcaption>{title}</figcaption>')
+            image = None
+            if value is not None:
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"{name}의 {key}에는 이미지 경로 또는 null을 지정하세요.")
+                image = path.parent / value
+                if image.suffix.lower() not in IMAGE_TYPES:
+                    raise ValueError(f"PNG 또는 JPEG 이미지를 확인해 주세요  {image}")
+            if image is None or not image.exists():
+                note = " · 파일 없음" if image else ""
+                parts.append(f'<div class="missing">미확인{note}</div>')
+            else:
+                url, _ = embed(image, capture=True)
+                parts.append(f'<button type="button" title="크게 보기"><img loading="lazy" '
+                             f'alt="{html.escape(name)} · {title}" src="{url}"></button>')
+            parts.append('</figure>')
+        parts.append('</div></article>')
+    return "".join(parts) + "</section>"
+
+
 def read_audit(directory: Path) -> dict:
     path = directory / "audit.json"
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = read(path, unique=True)
         if isinstance(data, dict):
             return data
     except json.JSONDecodeError as exc:
@@ -127,10 +176,12 @@ def build(args: argparse.Namespace) -> None:
     if all(frames) and frames[0] != frames[1]:
         warning = '<p class="warn">두 렌더의 카메라 설정이 달라 윤곽이 어긋날 수 있습니다.</p>'
     data = {"images": images, "reference": references(args.reference), "views": VIEWS}
+    captures = game_views(args.game_views, args.labels) if getattr(args, "game_views", None) else ""
     page = PAGE.substitute(
         data=json.dumps(data, ensure_ascii=False).replace("<", "\\u003c"),
         left=html.escape(args.labels[0]), right=html.escape(args.labels[1]),
         audit=audit_table(audits), warning=warning,
+        jump='<a href="#game">게임 화면 보기 ↓</a>' if captures else "", captures=captures,
         width=size[0], height=size[1],
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -143,6 +194,7 @@ def main() -> None:
     parser.add_argument("--base", type=Path, required=True, help="A 렌더 폴더")
     parser.add_argument("--refined", type=Path, required=True, help="B 렌더 폴더")
     parser.add_argument("--reference", type=Path, required=True, help="시안 한 장 또는 4면 이미지 폴더")
+    parser.add_argument("--game-views", type=Path, help="시점별 게임 캡처 JSON 목록 (name, base, refined, caption)")
     parser.add_argument("--out", type=Path, required=True, help="새 HTML 파일 경로")
     parser.add_argument("--labels", nargs=2, metavar=("A", "B"), default=("High", "xHigh"))
     args = parser.parse_args()
@@ -202,6 +254,19 @@ th,td{padding:5px 0;border-bottom:1px solid var(--line);font-weight:400;text-ali
 th:first-child{width:39%;text-align:left}
 .ok{color:var(--b)}
 .warn{color:#ffc480}
+a{color:var(--b)}
+#game{margin-top:16px;overflow-wrap:anywhere}
+#game article{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+#game h3{margin:0;font-size:16px}
+#game p{color:var(--dim);margin:6px 0}
+.captures{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.captures figure{margin:0;display:grid;grid-template-rows:auto 1fr}
+.captures figcaption{padding:8px 0;color:var(--a);font-weight:600}
+.captures figure+figure figcaption{color:var(--b)}
+.captures button,.missing{display:grid;place-items:center;background:#111418;padding:0;min-height:70px;border-radius:7px}
+.captures button{cursor:zoom-in;overflow:hidden}
+.captures img{height:auto}
+.missing{color:var(--dim);border:1px dashed var(--line)}
 dialog{width:95vw;height:94vh;max-width:none;max-height:none;padding:16px}
 dialog::backdrop{background:#080a0de8}
 dialog img{margin-top:10px;height:calc(100% - 54px)}
@@ -220,6 +285,7 @@ dialog img{margin-top:10px;height:calc(100% - 54px)}
 </style>
 <header>
  <h1>4면 형상 비교</h1>
+ $jump
  <nav id="views" aria-label="비교 시점"></nav>
 </header>
 <main>
@@ -247,6 +313,7 @@ dialog img{margin-top:10px;height:calc(100% - 54px)}
   $audit
  </aside>
 </main>
+$captures
 <dialog id="zoom" aria-labelledby="zoomCaption">
  <div class="bar"><h2 id="zoomCaption">시안</h2><button id="close">닫기</button></div>
  <img id="large" alt="">
@@ -282,11 +349,14 @@ function select(group, key) {
 function showReference(key) {
   select("faces", key);
   const caption = key === "sheet" ? "참고 이미지" : "시안 · " + views[key];
-  get("caption").textContent = get("zoomCaption").textContent = caption;
-  for (const id of ["reference", "large"]) {
-    get(id).src = reference[key];
-    get(id).alt = caption;
-  }
+  get("caption").textContent = caption;
+  get("reference").src = reference[key];
+  get("reference").alt = caption;
+}
+function zoom(image) {
+  get("zoomCaption").textContent = get("large").alt = image.alt;
+  get("large").src = image.src;
+  get("zoom").showModal();
 }
 function showView(key) {
   select("views", key);
@@ -310,7 +380,17 @@ function move() {
 slider.oninput = move;
 get("wipe").onclick = () => mode(false);
 get("side").onclick = () => mode(true);
-get("open").onclick = () => get("zoom").showModal();
+get("open").onclick = () => zoom(get("reference"));
+for (const button of document.querySelectorAll(".captures button")) {
+  const image = button.querySelector("img");
+  button.onclick = () => zoom(image);
+  image.onerror = () => {
+    button.disabled = true;
+    button.className = "missing";
+    button.textContent = "미확인 · 이미지 읽기 실패";
+  };
+  if (image.complete && !image.naturalWidth) image.onerror();
+}
 get("close").onclick = () => get("zoom").close();
 document.addEventListener("keydown", event => {
   if (event.altKey || event.ctrlKey || event.metaKey || get("zoom").open) return;

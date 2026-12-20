@@ -5,6 +5,63 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 
+def collection_members(views):
+    """Capture names in the verified edit file before the flattened GLB is imported."""
+    import bpy
+    import review
+    result = {v["collection"]: set() for v in views if "collection" in v}
+    root = bpy.context.view_layer.layer_collection
+    pending = [root]
+    # A mesh may have another, visible link outside a hidden collection branch.
+    while pending:
+        layer = pending.pop()
+        if layer.collection.hide_render or (layer != root and not layer.is_visible):
+            continue
+        members = result.get(layer.collection.name)
+        if members is not None:
+            members.update(obj.name for obj in review.visible_meshes(layer))
+        pending.extend(layer.children)
+    for name, members in result.items():
+        if not members:
+            raise ValueError(f"보이는 메시가 있는 컬렉션을 확인하세요  {name}")
+    return result
+
+
+def frame_views(scene, views, collections, options):
+    """Fit a padded orthographic square around the selected world-space boxes once."""
+    import review
+    meshes = {obj.name: obj for obj in scene.objects if obj.type == "MESH"}
+    pinned = options["cameras"]
+    frames = []
+    for index, view in enumerate(views):
+        if "collection" in view:
+            selected = collections[view["collection"]]
+        else:
+            selected = {name for name in meshes if name.startswith(view.get("prefix", ""))}
+        if not selected or selected - meshes.keys():
+            raise ValueError(f"{view['name']}에 해당하는 GLB 메시를 확인하세요.")
+        corners = [Vector(p) for name in selected for p in meshes[name].bound_box]
+        spec = pinned[index] if pinned is not None else view
+        if "center_mm" in spec:
+            center_mm = spec["center_mm"]
+        else:
+            center_mm = [(min(axis) + max(axis)) * 500 for axis in zip(*corners)]
+        center = Vector([v / 1000 for v in center_mm])
+        eye = view["eye"]
+        inverse = review.rotation([d / math.hypot(*eye) for d in eye]).inverted()
+        required = max(abs(v) for p in corners for v in (inverse @ (p - center))[:2]) * 2000
+        span = spec.get("span_mm", required * 1.1)
+        if not math.isfinite(span) or span <= 0:
+            raise ValueError(f"{view['name']}의 경계 또는 카메라 폭을 확인하세요.")
+        # The camera must clear even a long, off-center assembly in a tight view.
+        radius = max((p - center).length for box in options["bounds"] for p in review.corners(box))
+        distance = spec.get("distance_mm", max(4 * span, radius * 1001 + span))
+        camera = dict(center_mm=center_mm, eye=eye, span_mm=span, distance_mm=distance)
+        frames.append(dict(name=view["name"], camera=camera, meshes=sorted(selected),
+                           clipping_risk=required >= span))
+    return frames
+
+
 class _Unresolved(Exception):
     """The requested surface cannot be identified on this ray."""
 

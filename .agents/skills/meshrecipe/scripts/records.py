@@ -1,7 +1,8 @@
 """Small, local, durable records for Blender jobs and model snapshots."""
 from contextlib import contextmanager
-from hashlib import file_digest
+import hashlib
 import json
+import math
 from pathlib import Path
 import os
 import shutil
@@ -39,8 +40,18 @@ def data_home():
     return home
 
 
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+def unique_fields(pairs):
+    """Reject silent replacement in user-supplied specifications, including nested objects."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"중복된 JSON 키  {key}")
+        result[key] = value
+    return result
+
+
+def read(path, *, unique=False):
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields if unique else None)
 
 
 def print_json(result):
@@ -75,7 +86,7 @@ def write(path, data, *, replace=False):
 
 def digest(path):
     with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def require_unused(out):
@@ -100,8 +111,10 @@ def copy(src, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
     with src.open("rb") as f, dst.open("xb") as out:
         shutil.copyfileobj(f, out)
-    if digest(src) != digest(dst):
+    checksum = digest(dst)
+    if digest(src) != checksum:
         raise ValueError(f"파일 복사 검증 실패  {dst}")
+    return checksum
 
 
 def file_in(folder, key):
@@ -133,6 +146,21 @@ def checked_spec(job):
     return spec
 
 
+def delivery_sources(root):
+    """The same selected artifacts must be copied, verified, then registered."""
+    files = {"model.blend": root / "model.blend"}
+    files.update({name: root / "review" / name for name in ("model.glb", "audit.json", "angle.png")})
+    if (root / "anchor-names.json").is_file():
+        files["anchors.json"] = root / "review/anchors.json"
+    return files
+
+
+def unique_names(names):
+    return (isinstance(names, list) and bool(names)
+            and all(isinstance(n, str) and n.strip() for n in names)
+            and len(set(names)) == len(names))
+
+
 def checked_audit(root, *, legacy=False):
     """Require the same checks before publishing a run and when reopening it."""
     audit = read(root / "review" / "audit.json")
@@ -143,8 +171,7 @@ def checked_audit(root, *, legacy=False):
     locks = audit.get("locks")
     if locks is not None or (root / "locks.json").is_file():
         names = read(root / "locks.json")
-        if (not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names)
-                or len(set(names)) != len(names) or not isinstance(locks, dict) or locks.get("passed") is not True
+        if (not unique_names(names) or not isinstance(locks, dict) or locks.get("passed") is not True
                 or locks.get("names") != names or type(locks.get("checked")) is not int
                 or locks["checked"] != len(names)):
             raise ValueError(f"잠금 검사 실패 또는 대상 불일치  {root}")
@@ -156,6 +183,18 @@ def checked_audit(root, *, legacy=False):
         if [{k: row.get(k) for k in ("a", "b", "tolerance")} for row in contacts] != pairs:
             raise ValueError(f"접합 검사 대상 불일치  {root}")
     material_check.require(audit, legacy=legacy)
+    names_file, sidecar = root / "anchor-names.json", root / "review/anchors.json"
+    if names_file.is_file() or sidecar.is_file():
+        names, info = read(names_file), read(sidecar, unique=True)
+        points = info.get("positions") if isinstance(info, dict) else None
+        if (not unique_names(names) or not isinstance(points, dict) or set(names) != points.keys()
+                or info.get("schema") != 1 or info.get("coordinate_system") != "glTF"
+                or info.get("up_axis") != "Y" or info.get("unit") != "m"
+                or info.get("glb_sha256") != digest(root / "review/model.glb")
+                or not all(isinstance(v, list) and len(v) == 3
+                           and all(type(x) in (int, float) and math.isfinite(x) for x in v)
+                           for v in points.values())):
+            raise ValueError(f"GLB와 기준점 목록 또는 좌표가 일치하지 않습니다  {root}")
     return audit
 
 
@@ -164,6 +203,8 @@ def require_outputs(root, stage, spec, hashes):
     required = {"model.blend", "review/model.glb", "review/audit.json",
                 "review/frame.json", "handoff.md", "base.py" if stage == "base" else "refine.py"}
     required.update(f"review/{view}.png" for view in VIEWS)
+    if (root / "anchor-names.json").exists() or (root / "review/anchors.json").exists():
+        required.update(("anchor-names.json", "review/anchors.json"))
     if stage != "base":
         required.add("compare.html")
         if spec.get("masks"):
@@ -199,4 +240,6 @@ def result(job, stage):
             raise ValueError("현재 초안의 카메라 또는 검증 이력이 바뀌었습니다.")
     verify(root, receipt["hashes"])
     audit = checked_audit(root, legacy="material_review" not in receipt)
+    if receipt.get("save_notice"):
+        audit["save_notice"] = receipt["save_notice"]
     return root, receipt["label"], audit

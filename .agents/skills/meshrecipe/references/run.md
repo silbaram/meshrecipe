@@ -46,6 +46,8 @@ B 검사는 `--frame <A 검수 폴더>/frame.json --baseline <A.blend> --locks <
 
 ## 제작
 
+게임에서 쓸 위치가 있으면 편집본에 Empty를 두고 [기준점 내보내기](attachments.md)에 따라 `run`에 `--anchor`를 추가한다. 별도 부품 확대나 실제 게임 화면이 필요하면 [시점별 비교](views.md)로 검수한다.
+
 코디네이터가 각 역할을 위임한다. `--executed-as`에는 실제로 요청한 추론 수준을 기록한다. 이 옵션 자체로 모델이나 에이전트가 실행되지는 않는다. 별도 역할을 사용할 수 없으면 `local`을 기록한다. `base`에 `base.py`와 `handoff.md`, `refined`와 `retry`에 `refine.py`와 `handoff.md`가 필요하다.
 
 ```powershell

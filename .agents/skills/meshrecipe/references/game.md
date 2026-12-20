@@ -4,6 +4,8 @@
 
 ## 생성
 
+원본 GLB에서 [그룹 초안과 경계](groups.md)를 먼저 확인할 수 있다. 피벗이나 충돌체를 출력하면 각 LOD의 `group_triangles`는 직접 소속된 노드만 집계하고, 미배정 노드는 `body_triangles`에 포함한다. 가동부 설정과 파일별 배치는 [장면 및 회전 자세 검사](scene.md)에서 확인한다.
+
 스킬 폴더에서 실행한다. 출력은 새 경로여야 한다.
 
 ```powershell
@@ -29,6 +31,8 @@ python -B scripts/job.py game --glb model.glb --merge-static moving.json --group
 - **엔진 선택**. `--preset godot`은 GLB와 실행 프로젝트, `unity`와 `unreal`은 FBX 및 가져오기 참고용 JSON, `all`은 세 종류를 출력한다. JSON은 MeshRecipe에서 쓰는 모델 목록이다. [Unity의 화면 높이 기준](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/LOD-screenRelativeTransitionHeight.html)과 [Unreal의 FBX LOD 가져오기](https://dev.epicgames.com/documentation/unreal-engine/importing-static-mesh-lods-using-fbx-in-unreal-engine?lang=en-US)를 참고해 대상 프로젝트에서 직접 등록한다. 단위와 1080p 기준 화면 크기는 초기 설정값이며 엔진마다 경계와 전환을 확인한다. Unity·Unreal의 자동 등록, 재질 생성, 물리 동작은 이 출력 단계에서 검증되지 않는다.
 
 ## 반복 배치와 데스크톱 자동 설정
+
+`--copies`와 `--instancing`은 `--preset`, `--godot` 또는 `--verify-godot`을 쓸 때만 지정한다. 일반 GLB에서 피벗이나 충돌체만 구할 때는 장면에 놓을 수량을 알아도 두 옵션을 생략한다.
 
 `game --preset all`에 `--copies 100`을 추가하면 예상 배치 수가 각 프로필에 기록된다. 기본은 한 대다. `--instancing auto`는 Godot·Unity에서 50대부터 병행하고 Unreal은 LOD를 유지한다. `--instancing on` 또는 `off`로 바꿀 수 있다. 한 단계만 출력하면 LOD 전환은 생략한다. 이 기준은 ORBIT-04 시험에서 정한 보수적인 시작값이다. 실제 모델과 기기에서 확인한다.
 

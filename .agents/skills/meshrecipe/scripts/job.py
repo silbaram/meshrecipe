@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,6 +13,9 @@ from tempfile import TemporaryDirectory, mkdtemp
 import budget
 import batch
 import game
+import group_inspect
+import scene_review
+import material_compare
 import assembly
 import catalog
 import part_groups
@@ -25,7 +29,8 @@ import material_check
 import silhouette
 import surface
 from records import (REFERENCE_VIEWS, ROUTES, SCRIPTS, SKILL, STAGES, checked_audit, checked_spec,
-                     copy, data_home, digest, file_in, read, require_outputs, result, staged_output, verify, write)
+                     copy, data_home, delivery_sources, digest, file_in, read, require_outputs, result,
+                     staged_output, unique_names, verify, write)
 
 AGENTS = SKILL / "roles"
 LABEL = {"low": "Light", "medium": "Medium", "high": "High", "xhigh": "xHigh"}
@@ -194,6 +199,29 @@ def invoke(exe, script, args, directory, log):
                          log.read_bytes()[-1400:].decode("utf-8", errors="replace"))
 
 
+_THUMBNAIL = re.compile(
+    r"""OpenImageIO write failed:\s*(?:Could not open file\s+)?["']?[^"'\r\n]*"""
+    r"""[\\/]\.thumbnails[\\/](?:normal|large|x-large|xx-large)[\\/][^\\/"'\r\n]+\.png["']?\s*$""",
+    re.IGNORECASE)
+_OTHER_ERROR = re.compile(r"\berror\b|write failed|failed to (?:write|save)|cannot (?:save|write)|could not (?:write|save)", re.I)
+
+
+def thumbnail_failed(target):
+    """Only classify unambiguous thumbnail failures after the normal checks."""
+    found = False
+    for name in ("build.log", "review.log"):
+        path = target / name
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                if _THUMBNAIL.search(line):
+                    found = True
+                elif _OTHER_ERROR.search(line):
+                    return False
+    return found
+
+
 def _version(folder):
     name = folder.name
     return int(name[1:]) if name.startswith("v") and name[1:].isdecimal() else 0
@@ -245,8 +273,14 @@ def _check_attempt(job, stage, recover):
 
 def _review_inputs(args, previous_root):
     work = args.job / args.stage
+
+    def inherited(name):
+        prior = prior_checks(work, name, None, previous_root)
+        if prior is None and previous_root and (previous_root / name).is_file():
+            return previous_root / name
+        return prior
+
     former_locks = prior_checks(work, "locks.json", args.locks or args.lock, previous_root)
-    former_contacts = prior_checks(work, "contacts.json", args.contacts, previous_root)
     # Inherit earlier locks without allowing a later candidate to silently drop any.
     locked = read(former_locks) if former_locks else []
     if previous_root and (previous_root / "locks.json").is_file():
@@ -257,14 +291,17 @@ def _review_inputs(args, previous_root):
             raise ValueError("잠금 파일은 비어 있지 않은 오브젝트 이름 배열이어야 합니다.")
         locked.extend(names)
     locked.extend(args.lock)
-    contact_file = args.contacts or former_contacts
-    if not contact_file and previous_root and (previous_root / "contacts.json").is_file():
-        contact_file = previous_root / "contacts.json"
-    return sorted(set(locked)), contact_file
+    contact_file = args.contacts or inherited("contacts.json")
+    anchors = getattr(args, "anchor", None) or None
+    if not anchors and (prior := inherited("anchor-names.json")):
+        anchors = read(prior)
+    if anchors is not None and not unique_names(anchors):
+        raise ValueError("--anchor에는 중복 없이 정확한 Empty 이름을 지정하세요.")
+    return sorted(set(locked)), contact_file, anchors
 
 
 def _prepare_review(args, spec, target, base, checks):
-    locked, contact_file = checks
+    locked, contact_file, anchors = checks
     is_base = base is None
     review_args = (["--size", args.size, "--padding", args.padding] if is_base
                    else ["--frame", base / "review" / "frame.json"])
@@ -277,7 +314,10 @@ def _prepare_review(args, spec, target, base, checks):
     if contact_file:
         copy(contact_file, target / "contacts.json")
         review_args += ["--contacts", target / "contacts.json"]
-    pinned = {name: digest(target / name) for name in ("locks.json", "contacts.json")
+    if anchors:
+        write(target / "anchor-names.json", anchors)
+        review_args.extend("--anchor=" + name for name in anchors)
+    pinned = {name: digest(target / name) for name in ("locks.json", "contacts.json", "anchor-names.json")
               if (target / name).is_file()}
     return review_args, pinned
 
@@ -391,13 +431,18 @@ def run(args):
     hashes = {p.relative_to(target).as_posix(): digest(p) for p in files}
     require_outputs(target, stage, spec, hashes)
     if any(hashes.get(name) != expected for name, expected in pinned.items()):
-        raise ValueError("검토한 잠금·접합 목록이 저장 전에 변경됐습니다.")
-    write(record, dict(run=target.name, label=label, requested=args.executed_as, hashes=hashes,
+        raise ValueError("검토한 잠금·접합·기준점 목록이 저장 전에 변경됐습니다.")
+    notice = {}
+    if thumbnail_failed(target):
+        notice["save_notice"] = "모델 저장 성공 · Blender 썸네일 저장 실패"
+    write(record, dict(run=target.name, label=label, requested=args.executed_as, hashes=hashes, **notice,
                        material_review=material_check.VERSION,
                        base_sha256=None if is_base else digest(base / "model.blend"),
                        base_receipt_sha256=None if is_base else digest(job / "base" / "result.json")),
           replace=args.recover)
     print(target)
+    if notice:
+        print(notice["save_notice"])
     print(json.dumps({k: v for k, v in audit["source"].items() if k != "meshes"}, ensure_ascii=False))
     print(audit["warnings"])
 
@@ -444,6 +489,9 @@ def finish(args):
         entries += ["", "검증에 성공한 보강본이 없어 초안만 채택했다. 전후 비교는 생략했다."]
     for s, reason in skipped.items():
         entries += ["", f"제외한 단계  {s} · {reason}"]
+    for stage, (_, _, checked) in versions.items():
+        if checked.get("save_notice"):
+            entries += ["", f"{stage} · {checked['save_notice']}"]
     if warnings:
         entries += ["", " · ".join(warnings), "", args.accept_warning]
     entries += ["", "[검증 수치](audit.json)", "", f"채택 폴더  {pick.relative_to(job).as_posix()}", ""]
@@ -458,8 +506,10 @@ def finish(args):
     dst = Path(mkdtemp(prefix=".prepare-", dir=job)).resolve()
     if dst.parent != job or final.parent != job:
         raise ValueError("출력 디렉터리의 상위 경로를 확인하세요.")
-    paths = [pick / "model.blend", pick / "review" / "model.glb", pick / "review" / "audit.json",
-             pick / "review" / "angle.png"]
+    delivery = delivery_sources(pick)
+    paths = list(delivery.values())
+    if "anchors.json" in delivery:
+        entries += ["[선택한 기준점 위치 · glTF Y-up, m](anchors.json)"]
     if comparison:
         paths += [comparison / f for f in ("compare.html","silhouette.json") if (comparison / f).is_file()]
     for path in paths:
@@ -558,6 +608,8 @@ def main():
     material_plan.arguments(commands)
     texture.arguments(commands)
     game.arguments(commands)
+    scene_review.arguments(commands)
+    material_compare.arguments(commands)
     surface.arguments(commands)
     for name, func in (("start", start), ("run", run), ("inspect", None), ("finish", finish),
                        ("optimize", optimize)):
@@ -568,6 +620,11 @@ def main():
             src.add_argument("--job", type=Path, help="검증된 채택 작업")
             src.add_argument("--glb", type=Path, help="형상 유지 · 삼각형 상한 검사와 내장 텍스처 최적화")
             texture.map_args(p, False)
+        elif name == "inspect":
+            src = p.add_mutually_exclusive_group(required=True)
+            src.add_argument("--job", type=Path, help="검수 작업 폴더")
+            src.add_argument("--glb", type=Path, help="기존 정적 GLB의 그룹과 치수 조회")
+            group_inspect.arguments(p)
         else:
             p.add_argument("--job", type=Path, required=True)
         if name in ("start", "optimize"):
@@ -604,6 +661,7 @@ def main():
             p.add_argument("--padding", type=float, default=1.1)
             p.add_argument("--recover", action="store_true")
             p.add_argument("--lock", action="append", default=[])
+            p.add_argument("--anchor", action="append", help="anchors.json에 저장할 Empty 이름, 반복 가능")
             for key in ("locks", "contacts"):
                 p.add_argument("--" + key, type=Path)
         elif name == "inspect":
@@ -632,6 +690,15 @@ def main():
             return
         if args.command == "game":
             return game.run(args, blender_exe, invoke)
+        if args.command == "scene":
+            return scene_review.run(args, blender_exe, invoke)
+        if args.command == "compare-materials":
+            return material_compare.run(args)
+        if args.command == "inspect":
+            if args.glb is not None:
+                return group_inspect.run(args)
+            if args.groups or args.group_by_prefix or args.out:
+                parser.error("--groups, --group-by-prefix, --out은 inspect --glb에서만 사용하세요.")
         if args.command == "surface":
             return surface.run(args, blender_exe, invoke)
         if args.command == "materials":

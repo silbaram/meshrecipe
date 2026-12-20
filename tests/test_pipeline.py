@@ -204,7 +204,7 @@ class PipelineTest(unittest.TestCase):
                 brief = json.loads(self.inspect(*flags))
                 self.assertEqual(brief["review"]["surface"]["rows"], rows)
                 self.assertIn("seal", brief["review"]["surface"]["missing"])
-                self.assertIn(str(image), brief["images"])
+                self.assertIn(image.resolve(), map(Path, brief["images"]))
             else:
                 with self.subTest(problem=problem), self.assertRaises(SystemExit), patch.object(sys, "stderr", io.StringIO()):
                     self.inspect(*flags)
@@ -262,6 +262,23 @@ class PipelineTest(unittest.TestCase):
             with self.subTest(file=name), self.assertRaises(ValueError):
                 job.budget.selected(self.path)
             path.write_bytes(saved)
+
+    def test_unrequested_final_anchor_cannot_be_mistaken_for_verified_positions(self):
+        self.verdict()
+        with redirect_stdout(io.StringIO()):
+            job.finish(self.args)
+        write(self.path / "final/anchors.json", {"positions": {"Stale": [0, 1, 2]}})
+        with self.assertRaisesRegex(ValueError, "anchors.json"):
+            gate.selection(self.path)
+
+    def test_unhashed_library_anchor_is_rejected(self):
+        self.verdict()
+        with redirect_stdout(io.StringIO()):
+            job.finish(self.args)
+            item = library.register(self.collection, self.path)
+        write(library.item_dir(self.collection, item) / "anchors.json", {"positions": {"Stale": [0, 1, 2]}})
+        with self.assertRaisesRegex(ValueError, "anchors.json"):
+            library.read_entry(self.collection, item)
 
     def test_budget_rejects_new_evidence_after_selection(self):
         self.verdict()

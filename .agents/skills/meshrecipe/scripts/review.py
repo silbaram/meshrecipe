@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import material_blender
 import material_check
+from records import digest
 from material_blender import plain_material
 from geometry_check import (CONTACT_NOTE, GEOMETRY_NOTE, check_modifiers, compare_locks,
                             contact_checks, lock_snapshot, meters_per_unit, read_contacts, read_locks,
@@ -192,7 +193,9 @@ def render(scene, frame, out, imported=False, alpha=False, *, views=None):
         center = Vector(frame["center"])
         radius = max((obj.matrix_world @ Vector(p) - center).length
                      for obj in scene.objects if obj.type == "MESH" for p in obj.bound_box)
-        distance = max(distance, radius + scale)
+        distance = frame.get("distance", max(distance, radius + scale))
+        if not math.isfinite(distance) or distance <= radius + scale * 0.01:
+            raise ValueError("Detail camera would clip the model in depth")
     cam.clip_start, cam.clip_end = scale * 0.01, distance * 2.5
     camera = bpy.data.objects.new("Review", cam)
     scene.collection.objects.link(camera)
@@ -203,7 +206,9 @@ def render(scene, frame, out, imported=False, alpha=False, *, views=None):
             continue
         camera.location = Vector(frame["center"]) + Vector(direction).normalized() * distance
         camera.rotation_quaternion = rotation(direction)
-        scene.render.filepath = str(out / ("roundtrip.png" if imported else name + ".png"))
+        # Blender expands {templates} even in literal Windows sandbox directories.
+        target = out / ("roundtrip.png" if imported else name + ".png")
+        scene.render.filepath = str(target).replace("{", "{{").replace("}", "}}")
         if "FINISHED" not in bpy.ops.render.render(write_still=True):
             raise RuntimeError(f"Render failed: {scene.render.filepath}")
 
@@ -247,6 +252,23 @@ def open_blend(path):
         bpy.ops.object.mode_set(mode="OBJECT")
 
 
+def anchor_positions(names, scale):
+    """Read evaluated Empty origins before snapshot() discards the parent hierarchy."""
+    if not names:
+        return {}
+    graph = bpy.context.evaluated_depsgraph_get()
+    points = {}
+    for name in names:
+        obj = bpy.context.view_layer.objects.get(name)
+        if not name.strip() or name in points or not obj or obj.type != "EMPTY":
+            raise ValueError(f"Expected a unique Empty in this view layer: {name!r}")
+        x, y, z = obj.evaluated_get(graph).matrix_world.translation
+        points[name] = [value * scale for value in (x, z, -y)]
+        if not all(map(math.isfinite, points[name])):
+            raise ValueError(f"Invalid anchor position: {name}")
+    return points
+
+
 def protected_state(names):
     renderable = set(visible_meshes(bpy.context.view_layer.layer_collection))
     return lock_snapshot(names, renderable)
@@ -263,6 +285,7 @@ def main():
     parser.add_argument("--baseline", type=Path, help="Original .blend for --locks")
     parser.add_argument("--locks", type=Path, help="JSON array of exact protected mesh names")
     parser.add_argument("--contacts", type=Path, help="JSON array of {a, b, tolerance} pairs in world units")
+    parser.add_argument("--anchor", action="append", default=[], help="Exact Empty name, repeatable. Writes anchors.json in glTF metres.")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     if not 1.01 <= args.padding <= 3:
         parser.error("--padding must be between 1.01 and 3")
@@ -301,6 +324,7 @@ def main():
             raise RuntimeError(f"Protected mesh mismatch: {problems}. See {out / 'audit.json'}")
     expected = material_snapshot()
     scale = meters_per_unit(bpy.context.scene)
+    positions = anchor_positions(args.anchor, scale)
     scene = snapshot()
     source_faces = material_blender.face_groups(scene)
     source_geometry = {}
@@ -348,6 +372,9 @@ def main():
     print(f"Review: {out} | Round trip passed: {result['passed']} | Warnings: {warnings}")
     if not result["passed"]:
         raise RuntimeError("GLB round trip failed. See audit.json")
+    if positions:
+        write_json(out / "anchors.json", dict(schema=1, coordinate_system="glTF", up_axis="Y", unit="m",
+                   glb_sha256=digest(Path(glb)), positions=positions))
 
 
 if __name__ == "__main__":

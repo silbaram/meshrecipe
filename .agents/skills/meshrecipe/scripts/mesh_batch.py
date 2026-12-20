@@ -53,7 +53,8 @@ def _materials(doc):
     return layers, separate
 
 
-def _read(path):
+def _read(path, *, allow_instances=False):
+    """Rows are mesh-local. Only read-only inspection accepts shared, translated nodes."""
     doc, size, total, stats = glb_stats.measured_document(path)
     _check(sys.byteorder == "little" and array("I").itemsize == 4, "지원하지 않는 바이트 순서")
     _check(len(doc["scenes"]) == 1 and _integer(doc.get("scene", 0)) == 0
@@ -62,8 +63,9 @@ def _read(path):
            and (set(doc.get("extensionsUsed", [])) | set(doc.get("extensionsRequired", []))) <= EXT,
            "지원하지 않는 확장, 애니메이션, 스킨, 카메라 또는 다중 장면입니다.")
     roots = [_integer(i) for i in doc["scenes"][0]["nodes"]]
+    refs = [_integer(n["mesh"]) for n in doc["nodes"]]
     _check(sorted(roots) == list(range(len(doc["nodes"])))
-           and sorted(_integer(n["mesh"]) for n in doc["nodes"]) == list(range(len(doc["meshes"]))),
+           and sorted(set(refs) if allow_instances else refs) == list(range(len(doc["meshes"]))),
            "모든 노드가 독립된 루트 메시여야 합니다. 계층 또는 인스턴스는 지원하지 않습니다.")
     with path.open("rb") as f:
         f.seek(total - size)
@@ -101,16 +103,27 @@ def _read(path):
                "내장 PNG/JPEG 이미지만 지원합니다.")
         images.append(view(im["bufferView"], None))
     required, transparent = _materials(doc)
-    nodes, separate = {}, set()
-    vertices = triangles = 0
+    nodes, by_mesh = {}, {}
+    vertices = 0
     for index in roots:
         node = doc["nodes"][index]
-        _check(node.keys() == {"mesh", "name"}, "변환, 자식 또는 추가 속성이 있는 노드는 지원하지 않습니다.")
-        name = node["name"]
-        _check(isinstance(name, str) and name.strip() and name not in nodes, "노드 이름이 없거나 중복됩니다.")
-        mesh = doc["meshes"][node["mesh"]]
+        name = node.get("name")
+        _check(isinstance(name, str) and name.strip(), f"노드 이름 누락  nodes[{index}]")
+        _check(name not in nodes, f"중복된 노드 이름  {name}  nodes[{index}]")
+        if allow_instances and "translation" in node:
+            shift = node["translation"]
+            _check(node.keys() == {"mesh", "name", "translation"} and isinstance(shift, list)
+                   and len(shift) == 3 and all(type(v) in (int, float) and abs(v) <= 3.4e38 for v in shift),
+                   f"노드의 평행 이동만 지원합니다. {name}")
+        else:
+            _check(node.keys() == {"mesh", "name"}, "변환, 자식 또는 추가 속성이 있는 노드는 지원하지 않습니다.")
+        ref = node["mesh"]
+        if ref in by_mesh:
+            nodes[name] = by_mesh[ref]
+            continue
+        mesh = doc["meshes"][ref]
         _check(mesh.keys() <= {"name", "primitives"}, "지원하지 않는 메시 속성")
-        nodes[name] = []
+        nodes[name] = by_mesh[ref] = []
         for p in mesh["primitives"]:
             _check(p.keys() <= {"material", "attributes", "indices", "mode"} and _integer(p.get("mode", 4)) == 4
                    and "indices" in p, "인덱스 삼각형만 지원합니다.")
@@ -123,12 +136,12 @@ def _read(path):
             n = len(attrs["POSITION"]) // 12
             _check(all(len(data) == n * ATTR[k][1] for k, data in attrs.items())
                    and max(ix) < min(n, (1 << (ix.itemsize * 8)) - 1), "정점 수 또는 인덱스 범위 오류")
-            if mat in transparent:
-                separate.add(name)
             nodes[name].append((mat, attrs, ix))
             vertices += n
-            triangles += len(ix) // 3
     _check(vertices == stats["vertices"], "POSITION을 공유하는 프리미티브는 지원하지 않습니다.")
+    # Vertex storage is per mesh. Visible triangles and transparency are per placement.
+    separate = {name for name, rows in nodes.items() if any(mat in transparent for mat, _, _ in rows)}
+    triangles = sum(len(ix) // 3 for rows in nodes.values() for _, _, ix in rows)
     stats.update(nodes=len(nodes), meshes=len(doc["meshes"]), triangles=triangles,
                  materials=len(doc.get("materials", [])), images=len(images))
     return doc, images, nodes, separate, stats

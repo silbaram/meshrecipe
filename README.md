@@ -117,6 +117,17 @@ Blender 실행 파일, 여덟 역할, 데이터 경로가 출력됩니다. 실�
 
 `job.py texture`로 단색 모델에서 새 정적 사본을 만듭니다. 부품별 UV를 준비하고 로컬 PNG·JPEG를 이름이 일치하는 재질에 연결합니다. 원본과 기존 단색 검증은 유지합니다. [맵 지정과 검사 범위](.agents/skills/meshrecipe/references/texture.md)
 
+## v1.1 게임 연결과 검수
+
+[UNDERTIDE에서 나온 11개 요청과 검증 결과](docs/roadmap.md#6-meshrecipe-v11)를 정리했습니다. 필요한 항목만 선택하면 됩니다.
+
+| 필요한 작업 | 명령과 입력 형식 |
+| --- | --- |
+| 물결과 조명에 쓸 위치 전달, 모델 간 발광 차이 확인 | [`run --anchor`, `compare-materials`](.agents/skills/meshrecipe/references/attachments.md) |
+| 정적 GLB의 그룹 초안, 경계와 피벗 차이, LOD별 삼각형 수 | [`inspect --glb`, `game --groups`](.agents/skills/meshrecipe/references/groups.md) |
+| 같은 구도로 부품 확대, 실제 게임 화면의 전후 비교 | [`surface`, `compare.py --game-views`](.agents/skills/meshrecipe/references/views.md) |
+| 배치한 모델 사이의 간격과 교차, 축별 회전 자세 비교 | [`scene --spec`](.agents/skills/meshrecipe/references/scene.md) |
+
 ## 개발 검증
 
 저장소 루트에서 `python -B -m unittest discover -s tests`를 실행합니다. Blender 검증은 아직 존재하지 않는 임시 출력 폴더를 지정합니다.
@@ -128,6 +139,9 @@ python -B tests/blender_profiles.py
 python -B tests/blender_game_lod.py
 python -B tests/blender_game_maps.py
 python -B tests/blender_game_fbx.py
+python -B tests/blender_anchors.py
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_views.py
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_scene.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_materials.py -- runs-test-materials
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_reuse.py -- runs-test-reuse
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_geometry.py -- runs-test-geometry

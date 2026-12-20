@@ -8,6 +8,7 @@ from statistics import median
 import struct
 
 import mesh_batch
+from records import unique_fields
 
 
 AXES = ([1, 0, 0], [0, 1, 0], [0, 0, 1])
@@ -20,13 +21,10 @@ SIDES = {"lf", "fl", "rf", "fr", "lr", "rl", "rr", "front", "rear", "back", "lef
 def load_groups(path: Path) -> dict:
     """Reserve None for automatic inference when --groups was omitted."""
     def unique_keys(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError(f"그룹 JSON에 중복된 키가 있습니다. {key}")
+        result = unique_fields(pairs)
+        for key, value in result.items():
             if value is None or (isinstance(value, list) and None in value):
                 raise ValueError(f"그룹 JSON에 null을 사용할 수 없습니다. {key}")
-            result[key] = value
         return result
 
     def invalid_number(value):
@@ -77,9 +75,16 @@ def _bounds(points):
     return lo, hi
 
 
-def _box(bounds, names):
+def box_bounds(bounds, names):
+    """Exact referenced bounds, including flat axes. Collider padding is separate."""
     lo, hi = _bounds(p for n in names for p in bounds[n])
-    return [(a + b) / 2 for a, b in zip(lo, hi)], [b - a for a, b in zip(lo, hi)]
+    return dict(min=lo, max=hi, center=[(a + b) / 2 for a, b in zip(lo, hi)],
+                size=[b - a for a, b in zip(lo, hi)])
+
+
+def _box(bounds, names):
+    box = box_bounds(bounds, names)
+    return box["center"], box["size"]
 
 
 def _vector(value, axis=False):
@@ -195,18 +200,25 @@ def _cylinder(nodes, group, epsilon):
                 radius=max(epsilon, radius), height=max(epsilon, hi - lo))
 
 
+def group_nodes(name, entry):
+    """Validate membership before expanding a draft, independently of parent order."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("비어 있는 그룹 이름입니다.")
+    hints = entry if isinstance(entry, dict) else {"nodes": entry}
+    names = hints.get("nodes")
+    if (hints.keys() - {"nodes", "center", "axis", "kind", "parent"}
+            or not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names)):
+        raise ValueError(f"그룹 설정과 노드 목록을 확인하세요. {name}")
+    return names
+
+
 def _groups(requested, bounds, indices):
     used, result = set(), []
     for name, entry in requested.items():
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("비어 있는 그룹 이름입니다.")
-        hints = entry if isinstance(entry, dict) else {"nodes": entry}
-        names = hints.get("nodes")
-        if (hints.keys() - {"nodes", "center", "axis", "kind", "parent"}
-                or not isinstance(names, list) or not names):
-            raise ValueError(f"그룹 설정과 노드 목록을 확인하세요. {name}")
+        names = group_nodes(name, entry)
+        hints = entry if isinstance(entry, dict) else {}
         for node in names:
-            if not isinstance(node, str) or node not in bounds:
+            if node not in bounds:
                 raise ValueError(f"{name} 그룹에서 노드를 찾을 수 없습니다. {node}")
             if node in used:
                 raise ValueError(f"{name} 그룹에 중복된 노드가 있습니다. {node}")
@@ -246,15 +258,47 @@ def _groups(requested, bounds, indices):
     return ordered, bounds.keys() - used
 
 
+def resolve(doc, nodes, groups):
+    """Resolve direct memberships and source-space pivots for inspection and export."""
+    indices = {n["name"]: i for i, n in enumerate(doc["nodes"])}
+    bounds, local = {}, {}
+    for name in nodes:
+        node = doc["nodes"][indices[name]]
+        mesh = node["mesh"]
+        if mesh not in local:
+            local[mesh] = _bounds(_points(nodes, [name]))
+        bounds[name] = local[mesh]
+        if "translation" in node:
+            bounds[name] = [[x + t for x, t in zip(p, node["translation"])] for p in local[mesh]]
+    requested = _automatic(bounds) if groups is None else groups
+    parts, body = _groups(requested, bounds, indices)
+    return parts, body, bounds
+
+
+def triangle_counts(doc, groups, expected):
+    """Count every primitive once per scene node, even for shared meshes."""
+    mesh_counts = [sum(doc["accessors"][p["indices"]]["count"] // 3 for p in mesh["primitives"])
+                   for mesh in doc["meshes"]]
+    roots = [doc["nodes"][i] for i in doc["scenes"][0]["nodes"]]
+    remaining = {node["name"]: mesh_counts[node["mesh"]] for node in roots}
+    counts = {}
+    for group in groups:
+        try:
+            counts[group["name"]] = sum(remaining.pop(n) for n in group["nodes"])
+        except KeyError as exc:
+            raise ValueError(f"그룹 노드 누락 또는 중복  {exc}") from exc
+    body = sum(remaining.values())
+    if sum(counts.values()) + body != expected:
+        raise ValueError("그룹과 미분류 노드의 삼각형 합계가 전체와 다릅니다.")
+    return dict(group_triangles=counts, body_triangles=body)
+
+
 def plan(source: Path, groups: dict | None, colliders: bool, pivots: bool) -> dict:
     """Resolve source-space pivots once, before any LOD reduction or static batching."""
     if groups is not None and not isinstance(groups, dict):
         raise ValueError("그룹은 이름과 노드 목록으로 구성된 JSON 객체여야 합니다.")
     doc, _, nodes, _, _ = mesh_batch._read(source)
-    indices = {n["name"]: i for i, n in enumerate(doc["nodes"])}
-    bounds = {n: _bounds(_points(nodes, [n])) for n in nodes}
-    requested = _automatic(bounds) if groups is None else groups
-    parts, body = _groups(requested, bounds, indices)
+    parts, body, bounds = resolve(doc, nodes, groups)
     if pivots and not parts:
         raise ValueError("--pivots에 필요한 가동부가 없습니다. --groups로 가동부를 지정하세요.")
     shapes = []

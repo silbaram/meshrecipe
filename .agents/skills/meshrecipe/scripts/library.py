@@ -8,7 +8,7 @@ from tempfile import mkdtemp
 import sys
 
 from quality_gate import selection
-from records import (data_home, SCRIPTS, STAGES, checked_spec, read, write, verify,
+from records import (data_home, SCRIPTS, STAGES, checked_spec, delivery_sources, read, write, verify,
                      digest, copy, atomic_text)
 
 ROOT = data_home() / "library"
@@ -43,6 +43,8 @@ def read_entry(root, item_id, *, check=True):
     if not required.issubset(m["hashes"]):
         raise ValueError(f"필수 파일 해시가 빠졌습니다  {item_id}")
     if check:
+        if "anchors.json" not in m["hashes"] and (folder / "anchors.json").exists():
+            raise ValueError(f"등록 시 검증하지 않은 anchors.json이 있습니다  {item_id}")
         if (folder / "parts").exists() or (folder / "recipe.lock.json").exists():
             import assembly
             if not assembly.snapshot(folder).keys() <= m["hashes"].keys():
@@ -143,7 +145,8 @@ def register(root, job, *, family=None, title=None, tags=None, description=None,
     tags = list(dict.fromkeys(tags or spec.get("tags", [])))
     description = description or spec.get("description") or spec["reason"]
     reuse = spec.get("reuse") or {}
-    files = {f: final / f for f in ["model.blend", "model.glb", "angle.png", "audit.json", "report.md"]}
+    files = {name: final / name for name in delivery_sources(picked)}
+    files["report.md"] = final / "report.md"
     for name in ("compare.html", "selection.json", "silhouette.json"):
         if (final / name).is_file():
             files[name] = final / name

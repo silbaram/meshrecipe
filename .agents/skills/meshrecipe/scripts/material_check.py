@@ -2,7 +2,7 @@
 from collections import Counter
 import math
 
-from glb_stats import document
+from glb_stats import _integer, document
 
 VERSION = 1
 TOLERANCE = 1e-5
@@ -12,6 +12,11 @@ def factors(material):
     pbr = material.get("pbrMetallicRoughness", {})
     ext = material.get("extensions", {})
     power = ext.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1)
+    emission = material.get("emissiveFactor", [0, 0, 0])
+    if (type(power) not in (int, float) or not 0 <= power < math.inf
+            or not isinstance(emission, list) or len(emission) != 3
+            or not all(type(v) in (int, float) and 0 <= v <= 1 for v in emission)):
+        raise ValueError("GLB 발광색 또는 강도 오류")
     transmission = ext.get("KHR_materials_transmission", {}).get("transmissionFactor", 0)
     mode = material.get("alphaMode", "OPAQUE")
     rgba = pbr.get("baseColorFactor", [1, 1, 1, 1])
@@ -20,41 +25,60 @@ def factors(material):
         mode = "BLEND"
     return dict(rgba=rgba, mode=mode, metallic=pbr.get("metallicFactor", 1),
                 roughness=pbr.get("roughnessFactor", 1), double_sided=material.get("doubleSided", False),
-                emission=[v * power for v in material.get("emissiveFactor", [0, 0, 0])],
+                emission=[v * power for v in emission],
                 transmission=transmission,
                 ior=ext.get("KHR_materials_ior", {}).get("ior", 1.5) if transmission else None)
+
+
+def _scene_nodes(doc):
+    """Follow the default scene only. Other scenes and unused nodes are not displayed."""
+    scenes = doc["scenes"]
+    if "scene" not in doc and len(scenes) != 1:
+        raise ValueError("여러 장면 중 기본 장면이 지정되지 않았습니다.")
+    pending = list(reversed(scenes[_integer(doc.get("scene", 0))].get("nodes", [])))
+    seen = set()
+    while pending:
+        i = _integer(pending.pop())
+        if i in seen:
+            raise ValueError("GLB 장면에 중복 노드 또는 순환 참조가 있습니다.")
+        seen.add(i)
+        node = doc["nodes"][i]
+        pending.extend(reversed(node.get("children", [])))
+        yield node
 
 
 def wire(path):
     """Read the real exported primitives, not a second reconstruction from the blend."""
     doc, _, _ = document(path)
-    values, bindings, modes, seen = {}, {}, {}, {}
-    for node in doc["nodes"]:
+    values, bindings, modes, seen, presence = {}, {}, {}, {}, {}
+    for node in _scene_nodes(doc):
         if "mesh" not in node:
             continue
         part = node["name"]
-        if part in bindings:
-            raise ValueError(f"Duplicate GLB part {part}")
+        if not isinstance(part, str) or not part.strip() or part in bindings:
+            raise ValueError(f"Invalid or duplicate GLB part {part}")
         counts = Counter()
-        for prim in doc["meshes"][node["mesh"]]["primitives"]:
+        for prim in doc["meshes"][_integer(node["mesh"])]["primitives"]:
             if prim.get("mode", 4) != 4:
                 raise ValueError("Expected triangles in the static GLB")
             accessor = prim["indices"] if "indices" in prim else prim["attributes"]["POSITION"]
-            n = doc["accessors"][accessor]["count"]
+            n = _integer(doc["accessors"][_integer(accessor)]["count"], 1)
             if n % 3:
                 raise ValueError("Invalid GLB triangle count")
             name = ""
             if "material" in prim:
-                index = prim["material"]
+                index = _integer(prim["material"])
                 mat = doc["materials"][index]
                 name = mat["name"]
-                if not name or seen.setdefault(name, index) != index:
+                if not isinstance(name, str) or not name.strip() or seen.setdefault(name, index) != index:
                     raise ValueError(f"Ambiguous material {name}")
-                values[name] = factors(mat)
-                modes[name] = mat.get("alphaMode", "OPAQUE")
+                if name not in values:
+                    values[name] = factors(mat)
+                    presence[name] = "emissiveFactor" in mat
+                    modes[name] = mat.get("alphaMode", "OPAQUE")
             counts[name] += n // 3
         bindings[part] = dict(counts)
-    return dict(values=values, bindings=bindings, alpha_modes=modes)
+    return dict(values=values, bindings=bindings, alpha_modes=modes, emission_presence=presence)
 
 
 def equal(a, b):
@@ -92,10 +116,13 @@ def compare(source, exported, imported, face_errors):
               for issue in differences(source, state)]
     errors.extend(f"{name} / triangle material" for name in face_errors)
     transparent = sorted(name for name, row in source["values"].items() if row["rgba"][3] < 1)
-    return dict(version=VERSION, passed=not errors, mismatches=errors,
+    report = dict(version=VERSION, passed=not errors, mismatches=errors,
                 checked_materials=len(source["values"]), checked_parts=len(source["bindings"]),
                 transparent_materials=transparent, source=source,
                 glb=exported["values"], alpha_modes=exported["alpha_modes"], imported=imported["values"])
+    if "emission_presence" in exported:
+        report["emission_presence"] = exported["emission_presence"]
+    return report
 
 
 def check_alpha(values, modes):
@@ -128,6 +155,12 @@ def require(audit, *, legacy=False):
     values = source.get("values", {})
     bindings = source.get("bindings", {})
     used = {name for row in bindings.values() for name in row if name}
+    if "emission_presence" in check:
+        reported = check["emission_presence"]
+        if (not isinstance(reported, dict) or reported.keys() != values.keys()
+                or any(type(flag) is not bool or (not flag and any(check["glb"][name]["emission"]))
+                       for name, flag in reported.items())):
+            raise ValueError("GLB 발광 필드 기록 불일치")
     if (check.get("version") != VERSION or check.get("passed") is not True or check.get("mismatches") != []
             or check.get("checked_parts") != audit["source"]["objects"]
             or check.get("checked_materials") != len(values) or used != values.keys()

@@ -17,10 +17,10 @@ def _text(path):
     return path.read_text(encoding="utf-8-sig")
 
 
-def _closeups(folder, glb_hash, meshes, selected, images):
+def _closeups(folder, hashes, meshes, selected, images):
     folder = folder.resolve()
     checks = file_in(folder, "checks.json")
-    plan = read(checks)
+    plan = read(checks, unique=True)
     surface.validate(plan)
     results = read(file_in(folder, "surface.json"))
     saved = results.get("base") if isinstance(results, dict) else None
@@ -29,15 +29,28 @@ def _closeups(folder, glb_hash, meshes, selected, images):
     if (not isinstance(saved, dict) or not isinstance(raw, dict)
             or raw != {k: v for k, v in saved.items() if k != "images"}
             or not isinstance(saved.get("images"), dict) or set(saved["images"]) != set(names)
-            or saved.get("glb_sha256") != glb_hash or saved.get("objects") != len(meshes)
+            or saved.get("glb_sha256") != hashes["review/model.glb"] or saved.get("objects") != len(meshes)
             or saved.get("checks_sha256") != digest(checks)):
         raise ValueError("초안과 근접 검수 결과가 일치하지 않습니다.")
-    verify(folder, {"base/" + name: saved["images"][name] for name in names})
-    images.extend(str(folder / "base" / name) for name in names)
+    # Reorganizing Blender collections can leave the flattened GLB byte-identical.
+    if (any("collection" in v for v in plan["views"])
+            and saved.get("blend_sha256") != hashes["model.blend"]):
+        raise ValueError("컬렉션을 확인한 편집본과 현재 초안이 다릅니다.")
     surface.validate_rows(plan, saved.get("rows"), "base")
     probes = {check[key] for check in plan["checks"] for key in surface.SLOTS[check["kind"]]}
+    summary = dict(checks=str(checks), rows=saved["rows"], missing=sorted(probes - meshes.keys()))
+    if any(map(surface.grouped, plan["views"])):
+        views = saved.get("views")
+        surface.validate_views(plan, views, None, set(meshes))
+        # Manual closeups cover the whole scene. Limit the brief to explicit part selections.
+        for spec, view in zip(plan["views"], views):
+            if surface.grouped(spec):
+                probes.update(view["meshes"])
+        summary["clipping_risk"] = [view["name"] for view in views if view["clipping_risk"]]
+    verify(folder, {"base/" + name: saved["images"][name] for name in names})
+    images.extend(str(folder / "base" / name) for name in names)
     selected.update(probes.intersection(meshes))
-    return dict(checks=str(checks), rows=saved["rows"], missing=sorted(probes - meshes.keys()))
+    return summary
 
 
 def brief(job, requested=(), ground_z=None, details=None):
@@ -77,7 +90,7 @@ def brief(job, requested=(), ground_z=None, details=None):
     images = [str(file_in(job, name)) for name in spec["references"]]
     images.extend(str(run / "review" / f"{view}.png") for view in VIEWS)
     if details is not None:
-        summary["surface"] = _closeups(details, hashes["review/model.glb"], meshes, selected, images)
+        summary["surface"] = _closeups(details, hashes, meshes, selected, images)
     missing = sorted(selected - meshes.keys())
     if missing:
         raise ValueError(f"초안에 없는 메시 이름  {missing}")
