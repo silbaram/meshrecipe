@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """UV0 for repeating PBR textures on disposable, world-space review snapshots.
 
 Smart Project packs each part independently. Parts can reuse the same UV area.

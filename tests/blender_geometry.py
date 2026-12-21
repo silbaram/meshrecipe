@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Blender background smoke tests. Supply -- <new scratch directory>."""
 from array import array
 import json

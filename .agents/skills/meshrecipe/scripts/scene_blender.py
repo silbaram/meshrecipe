@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Private Blender background worker for scene_review. Never save an imported scene."""
 from itertools import combinations, count
 import math

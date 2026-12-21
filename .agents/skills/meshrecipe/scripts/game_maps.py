@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Apply a uniform image edge cap per static LOD, preserving the original GLB mesh buffers."""
 import argparse
 from contextlib import ExitStack

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Static, texture-free mesh review. Run in a disposable Blender background process."""
 import argparse
 from itertools import product

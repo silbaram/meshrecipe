@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Build trusted, self-contained mesh parts in a disposable Blender process (1 BU = 1 mm)."""
 import argparse
 from contextlib import ExitStack

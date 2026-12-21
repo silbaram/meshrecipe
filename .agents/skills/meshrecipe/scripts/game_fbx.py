@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Export and independently reimport static GLBs in one disposable Blender process."""
 import argparse
 from collections import Counter, defaultdict

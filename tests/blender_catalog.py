@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Optional end-to-end test. Review both local part scripts before passing --reviewed."""
 import argparse
 import json

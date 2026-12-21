@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Optional end-to-end Blender test. Run python -B tests/blender_budget.py [scratch_dir]."""
 import argparse
 from base64 import b64decode

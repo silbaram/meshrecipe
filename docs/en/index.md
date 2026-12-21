@@ -1,6 +1,6 @@
 # MeshRecipe documentation
 
-[Overview](../../README.md) · [Quickstart](guide.md) · [한국어](../../README.ko.md)
+[Overview](../../README.md) · [Quickstart](guide.md) · [한국어](../index.md)
 
 MeshRecipe is a Codex skill for building and checking editable hard-surface models in Blender. Start with a reference image or bring an existing model. You can pick up at any stage.
 

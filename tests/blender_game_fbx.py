@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Run python -B tests/blender_game_fbx.py [scratch_dir] with Blender installed."""
 import argparse
 from pathlib import Path

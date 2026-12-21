@@ -12,6 +12,7 @@ IMAGE_LIMITS = (256, 512, 1024, 2048, 4096)
 def copy_godot(root):
     for name in GODOT_FILES:
         copy(SKILL / "assets" / "godot" / name, root / "Godot" / name)
+    copy(SKILL / "LICENSES/Apache-2.0.txt", root / "Godot/MeshRecipe-Apache-2.0.txt")
 
 
 def placement(engine, copies, instancing="auto", levels=4):

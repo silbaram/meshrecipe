@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Blender integration test. Run python -B tests/blender_profiles.py [scratch_dir]."""
 import argparse
 from copy import deepcopy

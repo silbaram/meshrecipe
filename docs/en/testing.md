@@ -1,6 +1,6 @@
 # Test a source checkout
 
-[Documentation](index.md) · [한국어](../../README.ko.md#개발-검증)
+[Documentation](index.md) · [한국어](../testing.md)
 
 Run these commands from the repository root. The installed skill contains the runner. The full checkout also contains the test suite. Use a clean output location for each test that writes a directory. Keep your original projects outside those directories.
 

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Static mesh QA for Blender's background review. Never save either input file."""
 from array import array
 from collections import Counter

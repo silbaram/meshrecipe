@@ -115,6 +115,17 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout
 
+    def test_license_texts_and_blender_starters_ship_with_the_skill(self):
+        licenses = self.skill / "LICENSES"
+        self.assertEqual((licenses / "Apache-2.0.txt").read_bytes(),
+                         (SKILL.parents[2] / "LICENSE").read_bytes())
+        self.assertIn("END OF TERMS AND CONDITIONS",
+                      (licenses / "GPL-3.0-or-later.txt").read_text(encoding="utf-8"))
+        self.assertTrue((self.skill / "LICENSING.md").is_file())
+        for name in ("assembly_base.py", "reuse_base.py", "surface_blender.py"):
+            self.assertIn("# SPDX-License-Identifier: GPL-3.0-or-later",
+                          (self.skill / "scripts" / name).read_text(encoding="utf-8"))
+
     def test_install_and_both_routes(self):
         info = json.loads(self.cli("job.py", "doctor"))
         home = self.home / ".meshrecipe"

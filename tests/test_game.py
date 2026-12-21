@@ -62,6 +62,8 @@ class GameTest(unittest.TestCase):
         self.assertEqual(row["glb_sha256"], digest(self.out / row["glb"]))
         for name in game.GODOT_FILES:
             self.assertTrue((self.out / "Godot" / name).is_file())
+        self.assertEqual((self.out / "Godot/MeshRecipe-Apache-2.0.txt").read_bytes(),
+                         (Path(__file__).resolve().parents[1] / "LICENSE").read_bytes())
         with self.assertRaises(SystemExit):
             self.cli()
         self.assertEqual(self.invoke.call_count, 2)

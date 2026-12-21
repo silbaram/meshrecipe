@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Run with blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/blender_surface.py."""
 import json
 import math

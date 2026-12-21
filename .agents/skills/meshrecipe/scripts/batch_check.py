@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Reimport an already screened pair of local, static GLBs in a disposable Blender."""
 import argparse
 from collections import Counter

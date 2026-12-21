@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Read a stand-alone static blend in a disposable Blender process."""
 from pathlib import Path
 import sys

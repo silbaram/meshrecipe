@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Blender worker. Every level is evaluated independently from the same source."""
 import argparse
 from collections import Counter

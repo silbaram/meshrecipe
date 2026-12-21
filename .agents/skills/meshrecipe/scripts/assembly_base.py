@@ -1,3 +1,19 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This MeshRecipe starter is free software. You can redistribute it and/or
+# modify it under the terms of the GNU General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY, without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# A copy of the license is included in MeshRecipe under LICENSES/.
+# If you did not receive one, see https://www.gnu.org/licenses/.
+
 """Editable starter for job.py. Keep the reviewed parts and recipe.lock.json beside it."""
 import argparse
 import json

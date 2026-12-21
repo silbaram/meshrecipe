@@ -9,6 +9,8 @@ Use `review.py` to export visible meshes as static geometry and check their soli
 Connect a Principled BSDF directly to the material output. Use constant inputs and linear RGB. Set opacity separately with **Alpha**. For example, `0.37` means 37% opacity. The `review.py --alpha` flag controls the review image background and leaves GLB material opacity unchanged.
 
 ```python
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
 import bpy
 
 mat = bpy.data.materials.new("Cab glass")

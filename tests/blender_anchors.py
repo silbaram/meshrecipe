@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """End-to-end anchor selection and inheritance. Run with Python, Blender on PATH or BLENDER_EXE."""
 import argparse
 import json

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Blender worker for embedded PBR images. Never re-export the source geometry."""
 import argparse
 from collections import Counter

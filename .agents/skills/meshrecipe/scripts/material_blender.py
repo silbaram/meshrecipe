@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Blender adapter for flat, constant Principled materials. No shader baking."""
 from array import array
 from collections import Counter

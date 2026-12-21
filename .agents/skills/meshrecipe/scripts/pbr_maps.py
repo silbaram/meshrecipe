@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Apply explicit PBR maps to flat Principled materials in a disposable Blender scene."""
 import bpy
 import numpy as np

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Blender-side correspondence checks for the narrow PBR graph emitted by pbr_maps."""
 from hashlib import sha256
 

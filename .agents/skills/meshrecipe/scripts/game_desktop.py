@@ -108,6 +108,7 @@ def prepare(game, template, out, copies=None, instancing=None):
                 put(f, dst)
                 if f.suffix == ".cmd":
                     dst.write_bytes(f.read_text(encoding="utf-8").replace("\n", "\r\n").encode())
+        put(SKILL/"LICENSES/Apache-2.0.txt", stage/"MeshRecipe-Apache-2.0.txt")
         game_files(game, stage, copies, instancing)
         tools = stage/"EngineTests/tools"
         put(SCRIPTS/"game_evidence.py", tools/"game_evidence.py")

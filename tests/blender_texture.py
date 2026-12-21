@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Opt-in Blender integration test. Run python -B tests/blender_texture.py [scratch_dir]."""
 import argparse
 import os

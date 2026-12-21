@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/blender_views.py"""
 from pathlib import Path
 import sys
@@ -12,6 +15,7 @@ from records import digest, read, write
 import review
 from silhouette import png
 import surface
+import surface_blender
 
 
 def candidate(folder, shift, plan, pinned):
@@ -43,7 +47,7 @@ def candidate(folder, shift, plan, pinned):
     write(config, dict(blend=str(blend), cameras=pinned, bounds=[bounds]))
     hashes = [digest(p) for p in (glb, blend)]
     with patch.object(sys, "argv", ["blender", "--", str(glb), str(plan), str(folder), str(config)]):
-        surface.worker()
+        surface_blender.worker()
     item = read(folder / "measurements.json")
     assert [item["glb_sha256"], item["blend_sha256"]] == hashes == [digest(p) for p in (glb, blend)]
     assert item["objects"] == 3 and item["rows"][0]["status"] == "unresolved", item

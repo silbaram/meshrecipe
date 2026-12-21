@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Blender background GLB material test. Supply -- <new scratch directory>."""
 import json
 from pathlib import Path

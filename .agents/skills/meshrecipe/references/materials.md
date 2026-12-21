@@ -7,6 +7,8 @@
 출력에 직접 연결한 Principled BSDF의 상수 입력을 사용한다. 색은 선형 RGB다. 유리의 불투명도는 독립된 Alpha 입력에 기록한다. 0.37은 불투명도 37%다. 이미지 배경의 투명도 옵션인 `review.py --alpha`는 GLB 재질에 영향을 주지 않는다.
 
 ```python
+# SPDX-FileCopyrightText: 2026 silbaram
+# SPDX-License-Identifier: GPL-3.0-or-later
 mat = bpy.data.materials.new("Cab glass")
 p = mat.node_tree.nodes.get("Principled BSDF").inputs
 rgb, opacity = (0.18, 0.405, 0.41), 0.37
