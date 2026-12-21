@@ -1,5 +1,7 @@
 # 텍스처 작업
 
+[English texture handoff](../docs/en/texture-inbox.md) · [한국어 README](../README.ko.md)
+
 MeshRecipe와 AGY에서 같은 프로젝트를 연다. 모델과 버전별로 폴더 하나를 사용한다.
 
 ```text

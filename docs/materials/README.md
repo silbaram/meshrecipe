@@ -1,5 +1,7 @@
 # MeshRecipe 재질 공통 형식 v1
 
+[English material format](../en/material-format.md) · [한국어 README](../../README.ko.md)
+
 **5단계 GitHub 재질 동기화 · VEGA-06 8종 복원 검증**
 
 [등록과 복원 사용법](../../.agents/skills/meshrecipe/references/material-library.md)

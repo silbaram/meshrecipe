@@ -1,5 +1,7 @@
 # MeshRecipe 부품 라이브러리 개발 계획과 검증 결과
 
+[English design notes](en/parts-plan.md) · [한국어 README](../README.ko.md)
+
 2026년 12월 14일 · 1차 구현 검토 · Windows, Python 3.12.10, Blender 5.2.2 LTS
 
 **추천 운영 방식은 자동 후보 발굴, 검증 후 로컬 재사용, 승인 후 공유다.** 완성된 모델의 함수와 재사용 가능한 모듈을 발견해 후보로 저장한다. 검토한 코드가 치수·반복·형상·재질 검사를 통과하면 이후 작업에서 검색할 수 있다. 사용자가 공유를 요청한 버전만 모델 저장소에 올린다.
@@ -71,7 +73,7 @@ flowchart LR
 - 300mm·8볼트 휠, 330mm·10볼트 휠, 전체 폭 280mm인 걸쇠 쌍을 배치했다. 독립 조립·빈 홈 재생성·일반 제작 경로의 GLB 정점 범위가 모두 1.84m였다. 재입력한 206개 메시와 단색 재질 15개에 불일치가 없었다.
 - 실제 GitHub 검증은 비공개 저장소의 기존 커밋 `92c14782…`에서 모델 두 개를 읽고 PORT-12를 다시 제작하는 범위였다. 그 커밋은 새 카탈로그 도입 전이므로 전용 해시 목록을 사용했다. 새 카탈로그는 로컬 저장소와 모의 원격 테스트로 확인했다.
 - 실제 네 종류의 메타데이터를 복제한 가상 2,400개를 사용했다. 색인 생성 258ms, DB 5.99MiB, 바퀴 600건 중 상위 8건 검색 10회 중앙값 21.27ms였다. Python 시작과 동기화는 제외했다. 검색 중 네트워크, 제작 코드, 이미지 본문 읽기는 없었다.
-- `python -B -m unittest discover -s tests`와 Blender의 부품·기하·재질·기존 메시 재사용·경량화·조립 통합 시험을 실행했다. 상세 재현 명령은 [README](../README.md)와 [부품 사용법](../.agents/skills/meshrecipe/references/parts.md)에 있다.
+- `python -B -m unittest discover -s tests`와 Blender의 부품·기하·재질·기존 메시 재사용·경량화·조립 통합 시험을 실행했다. 상세 재현 명령은 [README](../README.ko.md)와 [부품 사용법](../.agents/skills/meshrecipe/references/parts.md)에 있다.
 
 ## 다음 출시 순서
 
