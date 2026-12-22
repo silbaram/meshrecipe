@@ -26,7 +26,7 @@ def arguments(commands):
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--ratios", type=float, nargs="+", default=RATIOS, help="1부터 감소하는 1~4단계 감축 설정")
     p.add_argument("--pixels", type=float, nargs="+", help="화면상 지름 하한, 마지막 0 포함")
-    p.add_argument("--merge-static", metavar="JSON|all", help="병합에서 제외할 노드명 배열 파일, 전부 고정이면 all")
+    batch.merge_options(p)
     p.add_argument("--fbx", action="store_true", help="단계별 FBX도 생성하고 Blender 재입력 검사")
     p.add_argument("--godot", action="store_true", help="Godot 4 데모와 측정 프로젝트 포함")
     p.add_argument("--verify-godot", type=Path, metavar="EXE", help="Godot 실행 파일로 화면·전환·물리 검사 후 발행")
@@ -78,9 +78,11 @@ def thresholds(ratios, pixels):
     return pixels
 
 
-def inspect_source(path):
+def inspect_source(path, *, by_prefix=False):
     doc, images, nodes, _, stats = mesh_batch._read(path)
     slots = {k: [(mat, tuple(attrs)) for mat, attrs, _ in rows] for k, rows in nodes.items()}
+    if by_prefix:
+        stats["prefix_triangles"] = mesh_batch.prefix_triangles(mesh_batch.node_triangles(nodes))
     return mesh_batch._metadata(doc), images, slots, stats
 
 
@@ -116,14 +118,17 @@ def verify_godot(stage, executable):
 def _part_plan(args, source, slots):
     keep = None if args.merge_static is None else batch.protected(args.merge_static)
     parts_plan = None
+    groups = None
     if args.pivots or args.colliders:
         groups = game_parts.load_groups(args.groups) if args.groups else None
         parts_plan = game_parts.plan(source, groups, args.colliders, args.pivots)
         if keep is not None:
             keep.update(n for g in parts_plan["groups"] for n in g["nodes"])
+            if groups is None and args.merge_by_prefix:
+                groups = {g["name"]: g["nodes"] for g in parts_plan["groups"]}
     if keep and keep - slots.keys():
         raise ValueError(f"누락된 부품  {sorted(keep - slots.keys())}")
-    return parts_plan, keep
+    return parts_plan, keep, groups
 
 
 def _mapped_textures(source, target, limit, folder, expected):
@@ -138,10 +143,10 @@ def _mapped_textures(source, target, limit, folder, expected):
     return blobs, report["after"]["rgba8_mip_bytes"]
 
 
-def _pack_mesh(raw, folder, keep, merged):
+def _pack_mesh(raw, folder, keep, merged, *, by_prefix, groups):
     if keep is not None:
         try:
-            report = mesh_batch.merge(raw, merged, keep)
+            report = mesh_batch.merge(raw, merged, keep, by_prefix=by_prefix, groups=groups)
             raw = merged
         except mesh_batch.NoStaticPair as error:
             report = dict(skipped=str(error))
@@ -156,7 +161,8 @@ def _pack_mesh(raw, folder, keep, merged):
 
 def _verify_exports(stage, levels, fbx_enabled, exe, invoke, temp):
     outputs = [str(stage / level["glb"]) for level in levels]
-    _run_plan(exe, invoke, temp, "game_lod.py", "check", dict(verify=outputs))
+    _run_plan(exe, invoke, temp, "game_lod.py", "check",
+              dict(verify=outputs, by_prefix="prefix_triangles" in levels[0]))
     if fbx_enabled:
         invoke(exe, SCRIPTS / "game_fbx.py",
                ["--glb", *outputs, "--out", *(Path(p).parent for p in outputs)], temp, temp / "fbx.log")
@@ -164,6 +170,8 @@ def _verify_exports(stage, levels, fbx_enabled, exe, invoke, temp):
         path = stage / entry["glb"]
         folder = path.parent
         reports = [read(folder / "glb.json")]
+        if "prefix_triangles" in entry and reports[0].get("prefix_triangles") != entry["prefix_triangles"]:
+            raise ValueError(f"{folder.name} GLB 재입력 후 접두사별 삼각형 수 불일치")
         if fbx_enabled:
             fbx = read(folder / "fbx.json")
             if fbx["source_sha256"] != entry["glb_sha256"] or fbx["fbx_sha256"] != digest(folder / "model.fbx"):
@@ -176,15 +184,49 @@ def _verify_exports(stage, levels, fbx_enabled, exe, invoke, temp):
             raise ValueError(f"{folder.name} 재입력 검사 실패")
 
 
+def _save_failure(out, failure, original, parts_plan, *, by_prefix):
+    """Retain diagnostics outside the discarded stage, never a failed package."""
+    report = read(failure)
+    last = report["last_passed"]
+    groups = parts_plan["groups"] if parts_plan else []
+    totals = last.pop("node_triangles")
+    last.update(game_parts.group_counts(totals, groups, last["triangles"]))
+    if by_prefix:
+        last["prefix_triangles"] = mesh_batch.prefix_triangles(totals)
+    report.update(schema=1, published=False, source_sha256=original)
+    index = 1
+    while True:
+        suffix = "" if index == 1 else f"-{index}"
+        path = out.with_name(f"{out.name}.lod-failure{suffix}.json")
+        try:
+            write(path, report)
+            return path
+        except FileExistsError:
+            index += 1
+
+
 def build(args, exe, invoke, temp, stage):
     source = args.glb.resolve(strict=True)
     original = digest(source)
     pixels = thresholds(args.ratios, args.pixels)
     metadata, images, slots, stats = inspect_source(source)
     names = [mat.get("name") for mat in (metadata[0][0] or [])]
-    parts_plan, keep = _part_plan(args, source, slots)
-    _run_plan(exe, invoke, temp, "game_lod.py", "lod", dict(source=str(source), ratios=args.ratios),
-              filename="plan.json")
+    parts_plan, keep, groups = _part_plan(args, source, slots)
+    try:
+        _run_plan(exe, invoke, temp, "game_lod.py", "lod", dict(source=str(source), ratios=args.ratios),
+                  filename="plan.json")
+    except ValueError as exc:
+        failure = temp / "lod-failure.json"
+        if not failure.is_file():
+            raise
+        try:
+            if digest(source) != original:
+                raise ValueError("작업 도중 원본 파일이 변경되었습니다.")
+            path = _save_failure(args.out.absolute(), failure, original, parts_plan,
+                                 by_prefix=args.merge_by_prefix)
+        except (OSError, ValueError, KeyError) as error:
+            raise ValueError(f"{exc}\nLOD 진단 저장 실패  {error}") from exc
+        raise ValueError(f"{exc}\nLOD 진단  {path}") from exc
     geometry = read(temp / "geometry.json")
     manifest = dict(schema=1, source_sha256=original, source_stats=stats,
                     center=geometry["center"], floor_y=geometry["floor_y"],
@@ -204,7 +246,7 @@ def build(args, exe, invoke, temp, stage):
         folder = stage / name
         folder.mkdir()
         raw = inputs[i]
-        meta, blobs, parts, measured = inspect_source(raw)
+        meta, blobs, parts, measured = inspect_source(raw, by_prefix=args.merge_by_prefix)
         count = measured["triangles"]
         if not (0 < count < previous and count == audit["triangles"] and slots == parts
                 and meta == metadata and images == blobs):
@@ -217,12 +259,16 @@ def build(args, exe, invoke, temp, stage):
         set_id = material_sets.setdefault(key, len(material_sets))
         if mapped:
             resident[set_id if manifest["shared_materials"] else i] = mip_bytes
-        path, shared = _pack_mesh(raw, folder, keep, temp / f"batch{i}.glb")
+        path, shared = _pack_mesh(raw, folder, keep, temp / f"batch{i}.glb",
+                                 by_prefix=args.merge_by_prefix, groups=groups)
         doc, _, _, storage = glb_stats.measured_document(path)
         entry = dict(lod=i, glb=f"{name}/model.glb", glb_sha256=digest(path), min_pixels=minimum,
                      material_set=set_id,
                      requested_ratio=ratio, **audit, objects=shared["meshes_before"],
                      meshes=shared["meshes_after"], **storage)
+        if args.merge_by_prefix:
+            # LODs reduce independently. Compare each export to its own pre-merge geometry.
+            entry["prefix_triangles"] = measured["prefix_triangles"]
         if parts_plan:
             entry.update(game_parts.triangle_counts(doc, parts_plan["groups"], count))
             if i == 0:

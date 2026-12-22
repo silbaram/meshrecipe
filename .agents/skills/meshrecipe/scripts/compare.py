@@ -2,40 +2,67 @@
 
 import argparse
 import base64
+from hashlib import sha256
 import html
 import json
 import struct
+import sys
+from decimal import Decimal, InvalidOperation, ROUND_UP, localcontext
 from pathlib import Path
 from string import Template
 
 import material_check
-from records import read
+from material_format import _jpeg_size, _png_upright
+from records import unique_fields
 
 
 FACES = {"front": "정면", "left": "좌측면", "right": "우측면", "back": "후면"}
 VIEWS = {**FACES, "angle": "사선", "roundtrip": "GLB 재입력"}
 IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg"}
+SHOT_FIELDS = {"camera_matrix": "카메라 행렬", "fov_deg": "화각", "subject_position_m": "피사체 위치"}
+SHOT_TOLERANCE = Decimal("0.000001")
+
+
+def png_size(path, data):
+    if len(data) < 33 or not data.startswith(b"\x89PNG\r\n\x1a\n") or data[12:16] != b"IHDR":
+        raise ValueError(f"PNG 이미지를 확인해 주세요  {path}")
+    size = struct.unpack_from(">II", data, 16)
+    if 0 in size:
+        raise ValueError(f"이미지 크기를 확인해 주세요  {path}")
+    return size
 
 
 def embed(path: Path, dimensions: tuple[int, int] | None = None, *,
-          capture=False) -> tuple[str, tuple[int, int] | None]:
+          capture=False, audit=None) -> tuple[str, tuple[int, int] | None]:
     """원본 바이트를 그대로 넣고 렌더 PNG의 가로·세로 크기를 확인한다."""
     kind = IMAGE_TYPES.get(path.suffix.lower())
     if not path.is_file():
         raise ValueError(f"이미지 파일이 없습니다  {path}")
     data = path.read_bytes()
+    if audit and "image_sha256" in audit:
+        hashes = audit["image_sha256"]
+        if not isinstance(hashes, dict) or hashes.get(path.name) != sha256(data).hexdigest():
+            raise ValueError(f"검수 기록과 렌더 이미지가 일치하지 않습니다  {path}")
     size = None
-    if kind == "png" and data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR" and len(data) >= 33:
-        size = struct.unpack_from(">II", data, 16)
-        if 0 in size:
-            raise ValueError(f"이미지 크기를 확인해 주세요  {path}")
+    if kind == "png":
+        size = png_size(path, data)
         if dimensions and dimensions != size:
             raise ValueError(f"렌더 크기가 다릅니다  {path}  {size}  필요 크기 {dimensions}")
     elif kind != "jpeg" or not data.startswith(b"\xff\xd8\xff"):
         raise ValueError(f"PNG 또는 JPEG 이미지를 확인해 주세요  {path}")
-    # Captures may be picked up while the game is still writing the file.
-    if capture and not data.endswith(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82" if kind == "png" else b"\xff\xd9"):
-        raise ValueError(f"게임 캡처의 끝부분이 누락되었습니다  {path}")
+    # Both game captures and static renders can be picked up mid-write.
+    if capture or dimensions is not None:
+        trailer = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82" if kind == "png" else b"\xff\xd9"
+        if not data.endswith(trailer):
+            raise ValueError(f"이미지의 끝부분이 누락되었습니다  {path}")
+    if capture and kind == "png" and not _png_upright(data):
+        size = None
+    if capture and kind == "jpeg":
+        try:
+            size = tuple(_jpeg_size(data, require_upright=True))
+        except ValueError:
+            # Keep the original even if the displayed dimensions or orientation are uncertain.
+            pass
     encoded = base64.b64encode(data).decode("ascii")
     return f"data:image/{kind};base64,{encoded}", size
 
@@ -53,18 +80,95 @@ def references(path: Path) -> dict[str, str]:
     return result
 
 
+def read_comparison(path):
+    # Preserve the original decimal values in both capture and render records.
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields,
+                          parse_float=Decimal)
+    except InvalidOperation as exc:
+        raise ValueError(f"JSON 숫자 범위를 확인하세요  {path}") from exc
+
+
+def camera_number(value):
+    return type(value) in (int, float, Decimal) and -10**30 < value < 10**30
+
+
+def camera_vector(value, length=3):
+    return isinstance(value, list) and len(value) == length and all(map(camera_number, value))
+
+
+def shot_metadata(row, side):
+    key = side + "_meta"
+    meta = row.get(key, {})
+    if not isinstance(meta, dict) or meta.keys() - SHOT_FIELDS.keys():
+        raise ValueError(f"{row['name']} · {key}에 {', '.join(SHOT_FIELDS)}만 지정하세요.")
+    for field, value in meta.items():
+        if field == "camera_matrix":
+            valid = camera_vector(value, 16)
+        elif field == "fov_deg":
+            valid = camera_number(value) and 0 < value < 180
+        else:
+            valid = camera_vector(value)
+        if not valid:
+            raise ValueError(f"{row['name']} · {key}.{field} 값을 확인하세요.")
+    return meta
+
+
+def shot_delta(a, b):
+    # Rounding away from zero keeps an excess beyond the last digit above the inclusive limit.
+    with localcontext() as ctx:
+        ctx.rounding = ROUND_UP
+        ctx.prec = max(ctx.prec, len(str(a)), len(str(b)))
+        return abs(Decimal(str(a)) - Decimal(str(b)))
+
+
+def shot_status(row, sizes):
+    a, b = (shot_metadata(row, side) for side in ("base", "refined"))
+    status, notes = "unverified", []
+    if None in sizes:
+        notes.append("양쪽 이미지와 해상도, PNG·JPEG의 EXIF 방향을 확인하세요.")
+    elif not a and not b:
+        notes.append("촬영 정보 없음")
+    else:
+        status = "match"
+        if sizes[0] != sizes[1]:
+            status = "mismatch"
+            notes.append("해상도 차이 " + " / ".join(f"{w}×{h}" for w, h in sizes))
+        for field, title in SHOT_FIELDS.items():
+            if field not in a or field not in b:
+                notes.append(f"{title} 정보 부족")
+                if status == "match":
+                    status = "unverified"
+                continue
+            x, y = a[field], b[field]
+            if field == "fov_deg":
+                delta = shot_delta(x, y)
+            else:
+                delta = max(shot_delta(i, j) for i, j in zip(x, y))
+            if delta > SHOT_TOLERANCE:
+                status = "mismatch"
+                unit = " m" if field == "subject_position_m" else ""
+                detail = f"{x}° / {y}°" if field == "fov_deg" else f"최대 차이 {delta:f}{unit}"
+                notes.append(f"{title} 불일치 ({detail})")
+            else:
+                notes.append(f"{title} 일치")
+    label = {"match": "일치", "mismatch": "불일치", "unverified": "미검증"}[status]
+    return (f'<p class="shot" data-status="{status}"><strong>촬영 조건 {label}</strong> · '
+            + " · ".join(notes) + "</p>")
+
+
 def game_views(path: Path, labels: list[str]) -> str:
     """Embed independent screenshots. Never pair them with a model render."""
-    rows = read(path, unique=True)
+    rows = read_comparison(path)
     if not isinstance(rows, list) or not rows:
         raise ValueError("게임 시점 목록이 필요합니다.")
     names = set()
     parts = ['<section id="game" aria-labelledby="game-title"><h2 id="game-title">게임 화면 비교</h2>',
-             '<p>직접 캡처한 화면입니다. 카메라와 이동 위치가 같은지 확인한 뒤 가림을 비교하세요. '
-             '형상 검사 결과에는 반영되지 않습니다.</p>']
+             '<p>촬영 조건은 입력한 카메라 행렬, 화각, 피사체 위치와 이미지 해상도로 대조합니다. '
+             '실제 가림은 화면에서 확인하세요. 형상 검사 결과에는 반영되지 않습니다.</p>']
     for row in rows:
-        if not isinstance(row, dict) or row.keys() - {"name", "caption", "base", "refined"}:
-            raise ValueError("게임 시점에는 name, caption, base, refined만 지정하세요.")
+        if not isinstance(row, dict) or row.keys() - {"name", "caption", "base", "refined", "base_meta", "refined_meta"}:
+            raise ValueError("게임 시점에는 name, caption, base, refined, base_meta, refined_meta만 지정하세요.")
         name, caption = row.get("name"), row.get("caption", "")
         if (not isinstance(name, str) or not name.strip() or name.strip() in names
                 or not isinstance(caption, str)):
@@ -73,6 +177,8 @@ def game_views(path: Path, labels: list[str]) -> str:
         parts.append(f'<article><h3>{html.escape(name)}</h3>')
         if caption:
             parts.append(f'<p>{html.escape(caption)}</p>')
+        sizes = []
+        start = len(parts)
         parts.append('<div class="captures">')
         for side, key, label in zip("AB", ("base", "refined"), labels):
             value = row.get(key)
@@ -86,13 +192,16 @@ def game_views(path: Path, labels: list[str]) -> str:
                 if image.suffix.lower() not in IMAGE_TYPES:
                     raise ValueError(f"PNG 또는 JPEG 이미지를 확인해 주세요  {image}")
             if image is None or not image.exists():
+                sizes.append(None)
                 note = " · 파일 없음" if image else ""
                 parts.append(f'<div class="missing">미확인{note}</div>')
             else:
-                url, _ = embed(image, capture=True)
+                url, size = embed(image, capture=True)
+                sizes.append(size)
                 parts.append(f'<button type="button" title="크게 보기"><img loading="lazy" '
                              f'alt="{html.escape(name)} · {title}" src="{url}"></button>')
             parts.append('</figure>')
+        parts.insert(start, shot_status(row, sizes))
         parts.append('</div></article>')
     return "".join(parts) + "</section>"
 
@@ -102,12 +211,90 @@ def read_audit(directory: Path) -> dict:
     if not path.exists():
         return {}
     try:
-        data = read(path, unique=True)
+        data = read_comparison(path)
         if isinstance(data, dict):
             return data
     except json.JSONDecodeError as exc:
         raise ValueError(f"검사 파일을 읽을 수 없습니다  {path}  {exc}") from exc
     raise ValueError(f"검사 파일 형식을 확인해 주세요  {path}")
+
+
+def checked_frame(frame, path):
+    # Legacy reviews may omit fields. Validate each supplied record before equality
+    # checks, since Python considers false == 0 and true == 1.
+    if not isinstance(frame, dict) or not frame.keys() & {"size", "center", "ortho_scale", "distance", "views"}:
+        raise ValueError(f"렌더 카메라 기록 frame을 확인하세요  {path}")
+    if "size" in frame and (type(frame["size"]) is not int or frame["size"] <= 0):
+        raise ValueError(f"렌더 frame.size를 확인하세요  {path}")
+    if "center" in frame and not camera_vector(frame["center"]):
+        raise ValueError(f"렌더 frame.center를 확인하세요  {path}")
+    for key in ("ortho_scale", "distance"):
+        if key in frame and (not camera_number(frame[key]) or frame[key] <= 0):
+            raise ValueError(f"렌더 frame.{key}를 확인하세요  {path}")
+    if "views" in frame:
+        views = frame["views"]
+        if (not isinstance(views, dict) or not views
+                or any(not name.strip() or not camera_vector(v) or not any(v) for name, v in views.items())):
+            raise ValueError(f"렌더 frame.views를 확인하세요  {path}")
+    return frame
+
+
+def frame_conflicts(a, b):
+    """Only shared fields and view names can establish a camera mismatch."""
+    keys = {k for k in a.keys() & b.keys() if k != "views" and a[k] != b[k]}
+    left, right = a.get("views", {}), b.get("views", {})
+    if any(left[k] != right[k] for k in left.keys() & right.keys()):
+        keys.add("views")
+    return sorted(keys)
+
+
+def combined_frame(directory, audit, hint):
+    """Reconcile legacy records field by field, including individual view directions."""
+    path = directory / "frame.json"
+    recorded = checked_frame(audit["frame"], directory / "audit.json") if "frame" in audit else {}
+    frame = checked_frame(read_comparison(path), path) if path.exists() else {}
+    if frame_conflicts(frame, recorded):
+        raise ValueError(f"{path}와 audit.json의 frame이 다릅니다. {hint}")
+    merged = recorded | frame
+    if "views" in merged:
+        merged["views"] = recorded.get("views", {}) | frame.get("views", {})
+    return merged
+
+
+def render_setup(directories, names, audits):
+    """Check both frame records and all static PNG headers before encoding any images."""
+    hint = ("review.py로 새 폴더에 다시 렌더하세요. A에서 --size N (64~8192)을 정하고 "
+            'B에서 --frame "A/frame.json"으로 A의 카메라와 크기를 재사용하세요. '
+            "B의 --size는 생략하거나 같은 N을 지정하세요.")
+    frames = [combined_frame(directory, audit, hint) for directory, audit in zip(directories, audits)]
+
+    a, b = frames
+    if "size" in a and "size" in b and a["size"] != b["size"]:
+        raise ValueError(f"렌더 크기가 다릅니다. A frame.size {a['size']} · B frame.size {b['size']}. {hint}")
+    size = None
+    for view in names:
+        for side, directory, frame in zip("AB", directories, frames):
+            path = directory / f"{view}.png"
+            with path.open("rb") as stream:
+                actual = png_size(path, stream.read(33))
+            if size is None:
+                size = actual
+            if actual != size:
+                raise ValueError(f"렌더 크기가 다릅니다. A/front.png {size[0]}×{size[1]} · "
+                                 f"{side}/{path.name} {actual[0]}×{actual[1]} · {path}  {hint}")
+            if "size" in frame and actual != (frame["size"], frame["size"]):
+                raise ValueError(f"{side}/{path.name} {actual[0]}×{actual[1]}와 "
+                                 f"frame.size {frame['size']}가 다릅니다. {hint}")
+    warning = ""
+    if a != b:
+        keys = frame_conflicts(a, b)
+        if keys:
+            message = f"두 렌더의 카메라 설정이 다릅니다 ({', '.join(keys)}). 윤곽이 어긋날 수 있습니다. {hint}"
+        else:
+            message = f"카메라 기록이 불완전해 두 렌더의 구도 일치를 확인할 수 없습니다. {hint}"
+        print(message, file=sys.stderr)
+        warning = f'<p class="warn">{html.escape(message)}</p>'
+    return size, warning
 
 
 def audit_table(audits: list[dict]) -> str:
@@ -162,19 +349,15 @@ def build(args: argparse.Namespace) -> None:
     names = [name for name in VIEWS if name != "roundtrip"]
     if all((d / "roundtrip.png").is_file() for d in directories):
         names.append("roundtrip")
+    audits = [read_audit(d) for d in directories]
+    size, warning = render_setup(directories, names, audits)
     images = {}
-    size = None
     for view in names:
         images[view] = []
-        for directory in directories:
-            url, size = embed(directory / f"{view}.png", size)
+        for directory, audit in zip(directories, audits):
+            url, _ = embed(directory / f"{view}.png", size, audit=audit)
             images[view].append(url)
 
-    audits = [read_audit(d) for d in directories]
-    frames = [a.get("frame") for a in audits]
-    warning = ""
-    if all(frames) and frames[0] != frames[1]:
-        warning = '<p class="warn">두 렌더의 카메라 설정이 달라 윤곽이 어긋날 수 있습니다.</p>'
     data = {"images": images, "reference": references(args.reference), "views": VIEWS}
     captures = game_views(args.game_views, args.labels) if getattr(args, "game_views", None) else ""
     page = PAGE.substitute(
@@ -194,7 +377,7 @@ def main() -> None:
     parser.add_argument("--base", type=Path, required=True, help="A 렌더 폴더")
     parser.add_argument("--refined", type=Path, required=True, help="B 렌더 폴더")
     parser.add_argument("--reference", type=Path, required=True, help="시안 한 장 또는 4면 이미지 폴더")
-    parser.add_argument("--game-views", type=Path, help="시점별 게임 캡처 JSON 목록 (name, base, refined, caption)")
+    parser.add_argument("--game-views", type=Path, help="게임 캡처 JSON 목록 (name, base, refined, caption, base_meta, refined_meta)")
     parser.add_argument("--out", type=Path, required=True, help="새 HTML 파일 경로")
     parser.add_argument("--labels", nargs=2, metavar=("A", "B"), default=("High", "xHigh"))
     args = parser.parse_args()
@@ -259,6 +442,8 @@ a{color:var(--b)}
 #game article{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
 #game h3{margin:0;font-size:16px}
 #game p{color:var(--dim);margin:6px 0}
+.shot[data-status=match] strong{color:var(--b)}
+.shot[data-status=mismatch] strong{color:#ffc480}
 .captures{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .captures figure{margin:0;display:grid;grid-template-rows:auto 1fr}
 .captures figcaption{padding:8px 0;color:var(--a);font-weight:600}
@@ -385,6 +570,9 @@ for (const button of document.querySelectorAll(".captures button")) {
   const image = button.querySelector("img");
   button.onclick = () => zoom(image);
   image.onerror = () => {
+    const status = button.closest("article").querySelector(".shot");
+    status.dataset.status = "unverified";
+    status.textContent = "촬영 조건 미검증 · 이미지 읽기 실패";
     button.disabled = true;
     button.className = "missing";
     button.textContent = "미확인 · 이미지 읽기 실패";

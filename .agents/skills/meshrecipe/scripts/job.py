@@ -8,11 +8,12 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import budget
 import batch
 import game
+import game_parts
 import group_inspect
 import scene_review
 import material_compare
@@ -30,7 +31,7 @@ import silhouette
 import surface
 from records import (REFERENCE_VIEWS, ROUTES, SCRIPTS, SKILL, STAGES, checked_audit, checked_spec,
                      copy, data_home, delivery_sources, digest, file_in, read, require_outputs, result,
-                     staged_output, unique_names, verify, write)
+                     staged_output, unique_names, verify, verify_anchors, verify_review_hashes, write)
 
 AGENTS = SKILL / "roles"
 LABEL = {"low": "Light", "medium": "Medium", "high": "High", "xhigh": "xHigh"}
@@ -206,6 +207,26 @@ _THUMBNAIL = re.compile(
 _OTHER_ERROR = re.compile(r"\berror\b|write failed|failed to (?:write|save)|cannot (?:save|write)|could not (?:write|save)", re.I)
 
 
+def thumbnail_cache_status(folder):
+    """Probe only the requested directory. Do not create it or infer why access failed."""
+    folder = folder.expanduser().absolute()
+    result = dict(path=str(folder), exists=None, writable=None)
+    try:
+        folder.stat()
+        result["exists"] = True
+        with NamedTemporaryFile(dir=folder, prefix=".meshrecipe-probe-") as test:
+            test.write(b"MeshRecipe")
+            test.flush()
+        result["writable"] = True
+    except OSError as exc:
+        if result["exists"]:
+            result["writable"] = False
+        elif isinstance(exc, FileNotFoundError):
+            result["exists"] = False
+        result["warning"] = f"썸네일 캐시 쓰기 미확인 ({exc.__class__.__name__}). 모델 저장은 별도로 확인합니다."
+    return result
+
+
 def thumbnail_failed(target):
     """Only classify unambiguous thumbnail failures after the normal checks."""
     found = False
@@ -364,7 +385,9 @@ def _compare_candidate(job, spec, target, audit, parent, label):
     review = target / "review"
     result(job, "base")
     if audit["frame"] != base_audit["frame"]:
-        raise ValueError("두 검증 장면의 카메라가 다릅니다.")
+        raise ValueError(f"두 검증 장면의 카메라가 다릅니다. {base / 'review/frame.json'}과 "
+                         f"{review / 'frame.json'}의 size, center, ortho_scale, views를 대조하세요. "
+                         "초안에서 --size를 정하면 보강 시 초안의 frame.json을 재사용합니다.")
     if spec.get("masks"):
         annotations = "masks/landmarks.json"
         options = ["--landmarks", str(job / annotations)] if annotations in spec.get("inputs", {}) else []
@@ -389,6 +412,8 @@ def run(args):
         label += " · 재보강"
     record = _check_attempt(job, stage, args.recover)
     base = previous_root = None
+    base_record = job / "base" / "result.json"
+    base_receipt_sha = None if is_base else digest(base_record)
     if not is_base:
         parent = result(job, "base")
         base = parent[0]
@@ -406,18 +431,17 @@ def run(args):
     target.mkdir()
     if record.exists():
         copy(record, target / "previous-result.json")
-    for path in required:
-        copy(path, target / path.name)
+    sources = {path.name: copy(path, target / path.name) for path in required}
     review = target / "review"
     review_args, pinned = _prepare_review(args, spec, target, base, checks)
+    pinned.update(sources)
     blend = _build_model(exe, target, script, base, spec.get("inputs", {}))
-    if pinned:
-        verify(target, pinned)
+    verify(target, pinned)
     invoke(exe, SCRIPTS / "review.py", ["--blend", blend, "--out", review, *review_args],
            target, target / "review.log")
-    if pinned:
-        verify(target, pinned)
-    audit = checked_audit(target)
+    verify(target, pinned)
+    pinned["review/audit.json"] = digest(review / "audit.json")
+    audit = checked_audit(target, require_pair=True)
     if not is_base:
         _compare_candidate(job, spec, target, audit, parent, label)
     if checked_spec(job) != spec:
@@ -430,15 +454,19 @@ def run(args):
              {".blend", ".glb", ".png", ".md", ".html", ".py", ".json"}]
     hashes = {p.relative_to(target).as_posix(): digest(p) for p in files}
     require_outputs(target, stage, spec, hashes)
-    if any(hashes.get(name) != expected for name, expected in pinned.items()):
-        raise ValueError("검토한 잠금·접합·기준점 목록이 저장 전에 변경됐습니다.")
+    verify_review_hashes(audit, hashes)
+    for name, expected in pinned.items():
+        if hashes.get(name) != expected:
+            raise ValueError(f"제작 또는 검수 파일이 저장 전에 변경됐습니다  {name}")
+    if not is_base and digest(base_record) != base_receipt_sha:
+        raise ValueError("보강 작업 중 초안 검증 기록이 바뀌었습니다.")
     notice = {}
     if thumbnail_failed(target):
         notice["save_notice"] = "모델 저장 성공 · Blender 썸네일 저장 실패"
     write(record, dict(run=target.name, label=label, requested=args.executed_as, hashes=hashes, **notice,
                        material_review=material_check.VERSION,
                        base_sha256=None if is_base else digest(base / "model.blend"),
-                       base_receipt_sha256=None if is_base else digest(job / "base" / "result.json")),
+                       base_receipt_sha256=base_receipt_sha),
           replace=args.recover)
     print(target)
     if notice:
@@ -454,8 +482,7 @@ def finish(args):
     evidence = quality_gate.evidence(job, versions, skipped)
     reviewer, warnings = quality_gate.decide(args, versions, evidence)
     pick, label, audit = versions[args.choose]
-    comparison = pick if args.choose != "base" else next(
-        (versions[s][0] for s in ("retry", "refined") if s in versions), None)
+    comparison = quality_gate.comparison_root(args.choose, versions)
     reuse = spec.get("reuse")
     source = (" · ".join([reuse["id"], reuse["mode"], ", ".join(reuse["parts"])]).strip(" ·")
               if reuse else "라이브러리 원본 미사용")
@@ -503,21 +530,21 @@ def finish(args):
     final = job / "final"
     if final.exists() or final.is_symlink():
         raise FileExistsError(f"최종 폴더가 이미 있습니다  {final}")
-    dst = Path(mkdtemp(prefix=".prepare-", dir=job)).resolve()
-    if dst.parent != job or final.parent != job:
-        raise ValueError("출력 디렉터리의 상위 경로를 확인하세요.")
     delivery = delivery_sources(pick)
     paths = list(delivery.values())
     if "anchors.json" in delivery:
         entries += ["[선택한 기준점 위치 · glTF Y-up, m](anchors.json)"]
+    if "anchor-pair.json" in delivery:
+        entries += ["[GLB와 기준점의 배포 버전 및 해시](anchor-pair.json)"]
     if comparison:
         paths += [comparison / f for f in ("compare.html","silhouette.json") if (comparison / f).is_file()]
-    for path in paths:
-        copy(path, dst / path.name)
-    write(dst / "selection.json", dict(stage=args.choose, reviewer=reviewer, evidence=evidence,
-                                       accepted_warnings=warnings, reason=args.why))
-    (dst / "report.md").write_text("\n".join(entries), encoding="utf-8")
-    dst.rename(final)
+    with staged_output(final, ".prepare-") as dst:
+        for path in paths:
+            copy(path, dst / path.name)
+        write(dst / "selection.json", dict(stage=args.choose, reviewer=reviewer, evidence=evidence,
+                                           accepted_warnings=warnings, reason=args.why))
+        (dst / "report.md").write_text("\n".join(entries), encoding="utf-8")
+        quality_gate.selection(job, prepared=dst)
     print(final)
     registration_error = None
     if spec.get("save_library", False) and not args.no_library:
@@ -550,34 +577,42 @@ def finish(args):
 
 
 def optimize(args):
+    if args.groups and not args.merge_by_prefix:
+        raise ValueError("optimize --groups에는 --merge-static과 --merge-by-prefix가 필요합니다.")
     if args.merge_static is None:
         return _optimize(args)
     if not args.out:
         raise ValueError("고정 부품 병합에는 --out으로 새 폴더를 지정하세요.")
     keep = batch.protected(args.merge_static, args.job)
+    merge = dict(by_prefix=args.merge_by_prefix)
+    if args.groups:
+        merge["groups"] = game_parts.load_groups(args.groups)
+        if not merge["groups"]:
+            raise ValueError("병합에서 보호할 그룹을 지정하세요.")
     if (not (args.purpose or args.texture_limit or args.tri_budget or args.manifest or args.pack)
             and args.uv == "auto" and args.size == 800):
         if args.glb:
-            return batch.publish(args.glb, args.out, keep, blender_exe, invoke)
+            return batch.publish(args.glb, args.out, keep, blender_exe, invoke, **merge)
         spec = checked_spec(args.job)
         if not (spec.get("purpose") or spec.get("tri_budget")):
             budget.output_folder(args.job, spec, args.out)
-            return _batch_final(args, args.out, keep)
+            return _batch_final(args, args.out, keep, merge)
     expected = _optimize(args)
     if args.job and not (args.manifest or args.pack):
         receipt = read(args.out / "result.json")
         if receipt["status"] == "already_within":
-            return _batch_final(args, args.out / "merged", keep)
+            return _batch_final(args, args.out / "merged", keep, merge)
         expected = receipt["hashes"]["model.glb"]
     if not expected:
         raise ValueError("앞 단계에서 검증한 GLB 해시가 없습니다.")
-    batch.publish(args.out / "model.glb", args.out / "merged", keep, blender_exe, invoke, expected_sha=expected)
+    batch.publish(args.out / "model.glb", args.out / "merged", keep, blender_exe, invoke,
+                  expected_sha=expected, **merge)
 
 
-def _batch_final(args, out, keep):
+def _batch_final(args, out, keep, merge):
     _, picked, _, _ = budget.selected(args.job)
     batch.publish(args.job / "final/model.glb", out, keep, blender_exe, invoke,
-                  expected_sha=digest(picked / "review/model.glb"))
+                  expected_sha=digest(picked / "review/model.glb"), **merge)
 
 
 def _optimize(args):
@@ -604,7 +639,14 @@ def _optimize(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("doctor", help="Check Blender and bundled roles without writing files.")
+    doctor = commands.add_parser("doctor", help="Check Blender and bundled roles. Read-only by default.")
+    doctor.add_argument("--check-thumbnail-cache", type=Path, metavar="DIR",
+                        help="지정한 기존 썸네일 캐시 폴더에만 임시 파일 쓰기와 삭제를 시험")
+    check = commands.add_parser("verify-anchors", help="GLB와 기준점의 배포 버전과 파일 해시 대조")
+    check.add_argument("--manifest", type=Path, required=True, help="배포 기준 anchor-pair.json")
+    check.add_argument("--glb", type=Path, help="기본값은 매니페스트 옆의 model.glb")
+    check.add_argument("--anchors", type=Path, help="기본값은 매니페스트 옆의 anchors.json")
+    check.add_argument("--version", help="게임에서 기대하는 묶음 버전")
     material_plan.arguments(commands)
     texture.arguments(commands)
     game.arguments(commands)
@@ -633,8 +675,8 @@ def main():
                            help="숫자는 용도보다 우선. auto는 용도에 맞추고 미지정 시 보호 외 30%% 감축")
         if name == "optimize":
             p.add_argument("--out", type=Path, help="새 출력 폴더 (기본 optimized/용도 또는 예산)")
-            p.add_argument("--merge-static", metavar="JSON|all",
-                           help="분리할 노드 이름 목록 파일 또는 모두 고정이면 all. 별도 GLB 발행")
+            p.add_argument("--groups", type=Path, help="접두사별 병합에서 보호할 그룹 별칭과 부품 목록 JSON")
+            batch.merge_options(p)
         elif name == "start":
             src = p.add_mutually_exclusive_group()
             src.add_argument("--reference", type=Path)
@@ -680,13 +722,20 @@ def main():
             p.add_argument("--no-library", action="store_true")
             p.add_argument("--no-suggest", action="store_true", help="재질 추천 생략")
     args = parser.parse_args()
+    if args.command in ("game", "optimize") and args.merge_by_prefix and args.merge_static is None:
+        parser.error("--merge-by-prefix는 --merge-static과 함께 사용하세요.")
     try:
+        if args.command == "verify-anchors":
+            pair = verify_anchors(args.manifest, args.glb, args.anchors, args.version)
+            print(json.dumps(dict(passed=True, **pair)))
+            return
         if args.command == "doctor":
             roles = [role(name) for route in ROUTES.values() for name in route]
-            print(json.dumps(dict(blender=blender_exe(), python=sys.version.split()[0],
-                                  skill=str(SKILL), runs=str(data_home() / "runs"),
-                                  library=str(library.ROOT), roles=roles),
-                             ensure_ascii=False, indent=2))
+            info = dict(blender=blender_exe(), python=sys.version.split()[0], skill=str(SKILL),
+                        runs=str(data_home() / "runs"), library=str(library.ROOT), roles=roles)
+            if args.check_thumbnail_cache:
+                info["thumbnail_cache"] = thumbnail_cache_status(args.check_thumbnail_cache)
+            print(json.dumps(info, ensure_ascii=False, indent=2))
             return
         if args.command == "game":
             return game.run(args, blender_exe, invoke)
@@ -697,8 +746,8 @@ def main():
         if args.command == "inspect":
             if args.glb is not None:
                 return group_inspect.run(args)
-            if args.groups or args.group_by_prefix or args.out:
-                parser.error("--groups, --group-by-prefix, --out은 inspect --glb에서만 사용하세요.")
+            if args.groups or args.group_by_prefix or args.previous_groups or args.node_bounds or args.out:
+                parser.error("--groups, --group-by-prefix, --previous-groups, --node-bounds, --out은 inspect --glb에서만 사용하세요.")
         if args.command == "surface":
             return surface.run(args, blender_exe, invoke)
         if args.command == "materials":

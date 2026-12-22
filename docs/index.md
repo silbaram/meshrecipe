@@ -10,7 +10,7 @@ MeshRecipe는 Blender에서 편집 가능한 하드서피스 모델을 만들고
 | --- | --- |
 | 스킬을 설치하고 첫 모델 만들기 | [빠른 시작](../사용법.md) |
 | 단계별 역할과 추론 강도 이해하기 | [스킬 작동 방식](../.agents/skills/meshrecipe/SKILL.md) |
-| 실제 결과와 검증 범위 확인하기 | [검증 결과와 v1.1 변경 사항](roadmap.md) |
+| 실제 결과와 검증 범위 확인하기 | [검증 결과와 v1.2 변경 사항](roadmap.md) |
 | 특정 프로젝트에서 스킬 자동 선택 돕기 | [선택 사항인 프로젝트 규칙](../.agents/skills/meshrecipe/assets/modeling-project.md) |
 
 ## 모델 제작과 검수

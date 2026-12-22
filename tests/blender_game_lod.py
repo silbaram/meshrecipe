@@ -45,6 +45,48 @@ def source_glb(root):
     return source
 
 
+def check_prefix_export(root, source, env, counts):
+    doc, images, nodes, _, _ = mesh_batch._read(source)
+    names = {"Deck": "Island.Deck", "Trim": "Island.Trim", "Wheel": "Drift.L",
+             "Wheel R": "Drift.R", "Glass": "Island.Glass"}
+    labelled = {names[k]: rows for k, rows in nodes.items()}
+    raw = root / "prefixed.glb"
+    with raw.open("xb") as stream:
+        mesh_batch._write(stream, doc, images, labelled, set(labelled))
+    cmd = [sys.executable, "-B", SCRIPTS / "job.py"]
+    aliases = root / "aliases.json"
+    write(aliases, {"Island.Static": ["Island.Glass"]})
+    flags = ["--merge-static", "all", "--merge-by-prefix", "--groups", aliases]
+    out, optimized = root / "prefix-game", root / "prefix-optimized"
+    subprocess.run([*cmd, "game", "--glb", raw, *flags, "--pivots", "--out", out], cwd=root, env=env, check=True)
+    levels = read(out / "manifest.json")["levels"]
+    for row, total in zip(levels, counts, strict=True):
+        folder = (out / row["glb"]).parent
+        expected = {"Island": total - 2, "Drift": 2}
+        assert row["prefix_triangles"] == read(folder / "glb.json")["prefix_triangles"] == expected
+        batch = read(folder / "batch.json")
+        assert batch["kept"] == ["Island.Glass"]
+        assert batch["node_map"]["Island.Deck"] == "Island.Static_001"
+        assert row["group_triangles"] == {"Island.Static": 1}
+    subprocess.run([*cmd, "optimize", "--glb", raw, *flags, "--out", optimized], cwd=root, env=env, check=True)
+    assert read(optimized / "audit.json")["node_map"]["Island.Deck"] == "Island.Static_001"
+    out = root / "second-pass"
+    subprocess.run([*cmd, "game", "--glb", optimized / "model.glb", *flags, "--pivots", "--out", out, "--ratios", "1"],
+                   cwd=root, env=env, check=True)
+    assert "skipped" in read(out / "LOD0/batch.json")
+    assert read(out / "LOD0/glb.json")["prefix_triangles"] == levels[0]["prefix_triangles"]
+
+    # A stalled reduction must retain the last accepted prefix and pivot totals independently.
+    failed = root / "prefix-stalled"
+    result = subprocess.run([*cmd, "game", "--glb", raw, *flags, "--pivots", "--out", failed,
+                             "--ratios", "1", ".5", ".4999999999"], cwd=root, env=env, capture_output=True)
+    assert result.returncode == 2 and not failed.exists(), result.stderr
+    last = read(root / "prefix-stalled.lod-failure.json")["last_passed"]
+    assert last["lod"] == 1
+    for key in ("triangles", "group_triangles", "body_triangles", "prefix_triangles"):
+        assert last[key] == levels[1][key]
+
+
 def check(root):
     source = source_glb(root)
     before = digest(source)
@@ -79,6 +121,24 @@ def check(root):
         report = read(path.parent / "glb.json")
         assert report["passed"] and report["objects"] == 4 and row["meshes"] == 3
         assert report["triangles"] == report["uv_triangles"] == counts[i]
+    check_prefix_export(root, source, env, counts)
+    # The adjacent ratios round to the same Blender float. LOD2 cannot beat LOD1.
+    groups = root / "groups.json"
+    write(groups, {"Chassis": ["Deck", "Trim"], "Axle": ["Wheel", "Wheel R"]})
+    stalled = root / "stalled"
+    result = subprocess.run([*cmd[:6], "--groups", groups, "--pivots", "--ratios", "1", ".5", ".4999999999",
+                             "--out", stalled], cwd=root, env=env, capture_output=True)
+    assert result.returncode == 2 and not stalled.exists(), result.stderr
+    failure = read(root / "stalled.lod-failure.json")
+    assert not failure["published"] and failure["source_sha256"] == before and failure["failed_lod"] == 2
+    last = failure["last_passed"]
+    assert last["lod"] == 1 and last["triangles"] == counts[1]
+    assert set(last["group_triangles"]) == {"Chassis", "Axle"}
+    assert sum(last["group_triangles"].values()) + last["body_triangles"] == counts[1]
+    assert failure["attempts"][-6]["passed"]
+    for n, attempt in enumerate(failure["attempts"][-5:], 1):
+        assert attempt["attempt"] == n and attempt["lod"] == 2 and not attempt["passed"]
+        assert attempt["minimum_iou"] == .96 and set(attempt["iou"]) == {"front", "side", "top", "oblique"}
     write(keep, ["Unknown wheel"], replace=True)
     rejected = root / "rejected"
     result = subprocess.run([*cmd, "--out", rejected], cwd=root, env=env, capture_output=True)

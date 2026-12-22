@@ -244,3 +244,16 @@ Blender 5.2.2에서 탄젠트가 0인 면의 꼭짓점 17곳을 삼각형의 UV�
 - 항구를 뒤집어 배치하고 지정 영역에서 뿌리와 연결 암반의 삼각형 교차 후보 252쌍을 확인했다. 별꽃은 바깥쪽 −66°, 안쪽 −53°와 절반 각도, 한 꽃잎의 부호 반전, 원위치 복귀를 비교했다. 표면 교차 후보는 맞닿음을 포함할 수 있다. 연속 운동 중 충돌이나 실시간 엔진 성능은 이 검사의 범위에 포함하지 않는다.
 
 외부 자산 없이도 [개발 검증](testing.md)의 단위 테스트와 Blender 스크립트로 주요 동작을 재현할 수 있다.
+
+## 7. MeshRecipe v1.2
+
+게임에서 쓰는 이름과 좌표가 바뀌거나, 비교 조건이 달라지는 상황을 확인할 수 있다.
+
+| 작업 | 확인 방법 |
+| --- | --- |
+| 그룹 갱신과 병합 | [이전 설정 전체로 갱신](../.agents/skills/meshrecipe/references/groups.md)하면 노드 증감과 수동 피벗 변경이 따로 나온다. `--node-bounds`는 노드 치수를 추가한다. `issues`는 초안 검사 여부와 관계없이 배열이다. 이름으로 모델을 찾을 때는 [접두사별 병합](../.agents/skills/meshrecipe/references/budget.md)을 선택한다. |
+| 배포와 실패 진단 | [기준점과 GLB](../.agents/skills/meshrecipe/references/attachments.md)의 두 해시를 한 버전으로 검증한다. [LOD 검사](../.agents/skills/meshrecipe/references/game.md)에서 탈락하면 시도별 수치와 마지막 통과 단계의 그룹 집계를 별도 파일에 남긴다. [캐시 쓰기 검사](../사용법.md)는 선택 사항이다. |
+| 화면과 자세 | [정적 렌더와 게임 캡처](../.agents/skills/meshrecipe/references/views.md)의 비교 조건을 확인한다. [회전 자세](../.agents/skills/meshrecipe/references/scene.md)에는 진행률, 각도 출처, 게임의 정점 변형 여부를 기록한다. |
+| 재질 | [재질 비교표](../.agents/skills/meshrecipe/references/attachments.md)에 거칠기와 금속성이 포함된다. `--all-used`는 한 파일에서만 쓰는 재질까지 집계한다. [`materials --all-parts`](../.agents/skills/meshrecipe/references/material-plan.md)는 공유 부품 전체를 보여준다. |
+
+Blender 5.2.2 LTS의 테스트 모델에서 기준점만 0.50m 옮긴 뒤 이전 좌표 파일을 섞었을 때 검증이 실패하는 것을 확인했다. 원본 516개에서 259, 119, 50개로 줄어드는 LOD 네 단계를 확인했다. 두 단계의 감축 비율을 거의 같게 설정했을 때는 패키지 생성이 중단됐고 진단 파일에 LOD1 집계와 LOD2 시도 내역이 남았다. 실제 게임의 로더와 런타임 변형은 별도 확인이 필요하다.

@@ -50,7 +50,7 @@ def _scene_nodes(doc):
 def wire(path):
     """Read the real exported primitives, not a second reconstruction from the blend."""
     doc, _, _ = document(path)
-    values, bindings, modes, seen, presence = {}, {}, {}, {}, {}
+    values, bindings, modes, seen, presence, cutoffs = {}, {}, {}, {}, {}, {}
     for node in _scene_nodes(doc):
         if "mesh" not in node:
             continue
@@ -73,12 +73,19 @@ def wire(path):
                 if not isinstance(name, str) or not name.strip() or seen.setdefault(name, index) != index:
                     raise ValueError(f"Ambiguous material {name}")
                 if name not in values:
+                    modes[name] = mat.get("alphaMode", "OPAQUE")
+                    if modes[name] not in ("OPAQUE", "MASK", "BLEND"):
+                        raise ValueError(f"잘못된 GLB 알파 모드  {name}")
+                    if modes[name] == "MASK":
+                        cutoff = mat.get("alphaCutoff", .5)
+                        if type(cutoff) not in (int, float) or not 0 <= cutoff < math.inf:
+                            raise ValueError(f"잘못된 GLB 알파 임곗값  {name}")
+                        cutoffs[name] = cutoff
                     values[name] = factors(mat)
                     presence[name] = "emissiveFactor" in mat
-                    modes[name] = mat.get("alphaMode", "OPAQUE")
             counts[name] += n // 3
         bindings[part] = dict(counts)
-    return dict(values=values, bindings=bindings, alpha_modes=modes, emission_presence=presence)
+    return dict(values=values, bindings=bindings, alpha_modes=modes, alpha_cutoffs=cutoffs, emission_presence=presence)
 
 
 def equal(a, b):
@@ -122,6 +129,8 @@ def compare(source, exported, imported, face_errors):
                 glb=exported["values"], alpha_modes=exported["alpha_modes"], imported=imported["values"])
     if "emission_presence" in exported:
         report["emission_presence"] = exported["emission_presence"]
+    if exported.get("alpha_cutoffs"):
+        report["alpha_cutoffs"] = exported["alpha_cutoffs"]
     return report
 
 
@@ -151,10 +160,25 @@ def require(audit, *, legacy=False):
         return
     check = audit.get("materials") or {}
     source = check.get("source") or {}
-    parts = {m["name"]: m["triangles"] for m in audit["source"]["meshes"]}
+    meshes = audit["source"]["meshes"]
+    parts = {m["name"]: m["triangles"] for m in meshes}
     values = source.get("values", {})
     bindings = source.get("bindings", {})
+    if (len(parts) != len(meshes) or len(parts) != audit["source"]["objects"]
+            or any(type(n) is not int or n < 0 for n in parts.values())
+            or not isinstance(bindings, dict)
+            or any(not isinstance(row, dict) or any(type(n) is not int or n < 0 for n in row.values())
+                   for row in bindings.values())):
+        raise ValueError("부품 목록 또는 재질별 삼각형 수가 올바르지 않습니다.")
     used = {name for row in bindings.values() for name in row if name}
+    if "alpha_cutoffs" in check:
+        cutoffs = check["alpha_cutoffs"]
+        # Solid-color audits only permit MASK for a fully clipped, zero-alpha material.
+        modes = check.get("alpha_modes")
+        if (not isinstance(cutoffs, dict) or not isinstance(modes, dict)
+                or cutoffs.keys() != {name for name, mode in modes.items() if mode == "MASK"}
+                or any(type(v) not in (int, float) or not 0 < v < math.inf for v in cutoffs.values())):
+            raise ValueError("GLB 알파 임곗값 기록 불일치")
     if "emission_presence" in check:
         reported = check["emission_presence"]
         if (not isinstance(reported, dict) or reported.keys() != values.keys()

@@ -9,9 +9,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe/scripts"))
 import game
+import group_inspect
 import job
 from records import digest, read, staged_output, write
-from test_mesh_batch import fixture, encode
+from test_mesh_batch import fixture, encode, prefix_fixture
 
 
 class GameTest(unittest.TestCase):
@@ -36,11 +37,73 @@ class GameTest(unittest.TestCase):
         plan = read(args[-1])
         if "verify" in plan:
             for path in map(Path, plan["verify"]):
-                n = len(game.glb_stats.document(path)[0]["nodes"])
-                write(path.with_name("glb.json"), dict(passed=True, objects=n, triangles=4))
+                doc = game.glb_stats.document(path)[0]
+                report = dict(passed=True, objects=len(doc["nodes"]), triangles=4)
+                if plan.get("by_prefix"):
+                    report["prefix_triangles"] = self.imported_counts
+                write(path.with_name("glb.json"), report)
         else:
             write(root / "geometry.json", dict(center=[0,0,0], radius=2, floor_y=0,
                                                levels=[dict(triangles=4, ratio=1)]))
+
+    def test_failed_trials_preserve_last_good_counts_without_publishing(self):
+        def failed(exe, script, args, root, log):
+            attempts = [dict(lod=1, passed=True), dict(lod=2, setting=.45, iou={"side": .94742},
+                        minimum_iou=.96, below_minimum=["side"], passed=False)]
+            write(root / "lod-failure.json", dict(failed_lod=2, attempts=attempts, last_passed=dict(
+                lod=1, triangles=3, node_triangles={"Wheel": 1, "Deck": 1, "Trim": 1})))
+            raise ValueError("LOD2")
+
+        self.invoke.side_effect = failed
+        groups = self.root / "groups.json"
+        write(groups, {"Rolling": ["Wheel"]})
+        for suffix in ("", "-2"):
+            with self.assertRaises(SystemExit):
+                self.cli(".75", ".45", "--groups", groups, "--pivots")
+            self.assertFalse(self.out.exists())
+            report = read(self.root / f"out.lod-failure{suffix}.json")
+            self.assertFalse(report["published"])
+            self.assertEqual(report["source_sha256"], digest(self.source))
+            self.assertEqual(report["attempts"][1]["below_minimum"], ["side"])
+            self.assertEqual(report["last_passed"], dict(lod=1, triangles=3, group_triangles={"Rolling": 1},
+                                                        body_triangles=2))
+        self.assertFalse(list(self.root.glob(".game-*")))
+
+    def test_failed_prefix_trials_keep_both_accounting_views(self):
+        self.source.write_bytes(prefix_fixture())
+        def failed(exe, script, args, root, log):
+            totals = {"Island.Rock": 1, "Island.Sand": 1, "Drift.Board": 1, "Drift.Rope": 1}
+            write(root / "lod-failure.json", dict(failed_lod=1, attempts=[], last_passed=dict(
+                  lod=0, triangles=4, node_triangles=totals)))
+            raise ValueError("LOD1")
+
+        self.invoke.side_effect = failed
+        groups = self.root / "groups.json"
+        write(groups, {"Moving": ["Drift.Board"]})
+        with self.assertRaises(SystemExit):
+            self.cli(".5", "--groups", groups, "--pivots", "--merge-static", "all", "--merge-by-prefix")
+        self.assertFalse(self.out.exists())
+        last = read(self.root / "out.lod-failure.json")["last_passed"]
+        self.assertEqual(last["prefix_triangles"], {"Island": 2, "Drift": 2})
+        self.assertEqual(last["group_triangles"], {"Moving": 1})
+        self.assertEqual(last["body_triangles"], 3)
+
+    def test_failed_trial_does_not_attribute_replaced_geometry_to_original_file(self):
+        self.source.write_bytes(prefix_fixture())
+
+        def failed(exe, script, args, root, log):
+            totals = {f"Other.{suffix}": 1 for suffix in "ABCD"}
+            self.source.write_bytes(prefix_fixture(tuple(totals)))
+            write(root / "lod-failure.json", dict(failed_lod=1, attempts=[], last_passed=dict(
+                  lod=0, triangles=4, node_triangles=totals)))
+            raise ValueError("LOD1")
+
+        self.invoke.side_effect = failed
+        with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            self.cli(".5", "--merge-static", "all", "--merge-by-prefix")
+        self.assertFalse(list(self.root.glob("out.lod-failure*.json")))
+        self.assertFalse(self.out.exists())
+        self.assertIn("원본 파일이 변경", stderr.getvalue())
 
     def test_strict_ratios_and_thresholds(self):
         self.assertEqual(game.thresholds([1, .2], None), [480, 0])
@@ -98,6 +161,103 @@ class GameTest(unittest.TestCase):
         self.assertFalse((self.out/"maps.json").exists())
         self.assertEqual(game._mapped_textures(self.source,mapped,512,self.out,expected),(blobs,1234))
         self.assertEqual(read(self.out/"maps.json"),receipt)
+
+    def test_game_prefix_merge_and_already_batched_input(self):
+        self.source.write_bytes(prefix_fixture())
+        self.imported_counts = {"Island": 2, "Drift": 2}
+        original = digest(self.source)
+        flags = ("--merge-static", "all", "--merge-by-prefix")
+        self.cli(*flags)
+        self.assertEqual(original, digest(self.source))
+        level, = read(self.out / "manifest.json")["levels"]
+        self.assertEqual(level["prefix_triangles"], self.imported_counts)
+        self.assertEqual(level["objects"], 2)
+        mapping = read(self.out / "LOD0/batch.json")["node_map"]
+        self.assertEqual(set(mapping.values()), {"Island.Static", "Drift.Static"})
+        # Reuse a separate GLB from optimize, which does not share translated meshes.
+        source = self.root / "optimized.glb"
+        game.mesh_batch.merge(self.source, source, set(), by_prefix=True)
+        self.source, self.out = source, self.root / "second"
+        self.cli(*flags)
+        self.assertIn("skipped", read(self.out / "LOD0/batch.json"))
+        row, = read(self.out / "manifest.json")["levels"]
+        self.assertEqual(row["prefix_triangles"], self.imported_counts)
+
+    def test_game_prefix_preserves_pivots_and_protected_nodes(self):
+        self.source.write_bytes(prefix_fixture(("Boat.Port", "Boat.Deck", "Boat.Starboard", "Boat.Mast")))
+        keep, groups = self.root / "keep.json", self.root / "groups.json"
+        write(keep, ["Boat.Mast"])
+        write(groups, {"Rudder": ["Boat.Port"]})
+        self.imported_counts = {"Boat": 4}
+        self.cli("--merge-static", keep, "--merge-by-prefix", "--groups", groups, "--pivots")
+        self.assertEqual(set(read(self.out / "LOD0/batch.json")["kept"]), {"Boat.Port", "Boat.Mast"})
+        level, = read(self.out / "manifest.json")["levels"]
+        self.assertEqual(level["group_triangles"], {"Rudder": 1})
+        self.assertEqual(level["prefix_triangles"], {"Boat": 4})
+        self.assertEqual(level["body_triangles"], 3)
+
+    def test_game_reserves_group_alias_before_merging(self):
+        self.source.write_bytes(prefix_fixture(("Boat.Rudder", "Boat.Core", "Boat.Trim", "Boat.Deck")))
+        groups = {"Boat.Static": {"nodes": ["Boat.Rudder"], "parent": "Boat"}, "Boat": ["Boat.Core"]}
+        path = self.root / "groups.json"
+        write(path, groups)
+        self.imported_counts = {"Boat": 4}
+        self.cli("--groups", path, "--pivots", "--merge-static", "all", "--merge-by-prefix")
+        merged = self.out / "LOD0/model.glb"
+        before, after = (group_inspect.inspect(p, groups, True) for p in (self.source, merged))
+        self.assertEqual(after["issues"], [])
+        self.assertEqual(after["body"]["triangles"], 0)
+        for name in ("Boat", "Boat.Static"):
+            self.assertEqual(after["groups"][name]["triangles"], before["groups"][name]["triangles"])
+
+    def test_game_rejects_prefix_count_mismatch_even_if_total_matches(self):
+        self.source.write_bytes(prefix_fixture())
+        self.imported_counts = {"Island": 3, "Drift": 1}
+        with self.assertRaises(SystemExit):
+            self.cli("--merge-static", "all", "--merge-by-prefix")
+        self.assertEqual(self.invoke.call_count, 2)
+        self.assertFalse(self.out.exists())
+
+    def test_game_keeps_ambiguous_panel_while_merging_unrelated_body_nodes(self):
+        names = ("Tern.WingL.Hinge", "Tern.WingL.Panel", "Tern.Body", "Tern.Tail")
+        self.source.write_bytes(prefix_fixture(names))
+        groups = {"Left wing": dict(nodes=[names[0]], kind="hinge", axis="x")}
+        path = self.root / "groups.json"
+        write(path, groups)
+        self.imported_counts = {"Tern": 4}
+        self.cli("--groups", path, "--pivots", "--merge-static", "all", "--merge-by-prefix")
+        folder = self.out / "LOD0"
+        batch = read(folder / "batch.json")
+        self.assertEqual(batch["kept"], list(names[:2]))
+        self.assertEqual(batch["merged"], list(names[2:]))
+        self.assertEqual(batch["node_map"][names[1]], names[1])
+        before, after = (group_inspect.inspect(p, groups, True) for p in (self.source, folder / "model.glb"))
+        self.assertEqual(after["issues"], [{"node": names[1], "reason": "explicit_group_conflict"}])
+        self.assertEqual(after["body"], before["body"])
+        self.assertEqual(after["groups"]["Left wing"], before["groups"]["Left wing"])
+        self.assertEqual(after["groups"]["Tern"]["triangles"], 2)
+
+    def test_auto_door_keeps_unassigned_children_separate(self):
+        names = ("Door", "Door.Handle", "Door.Panel", "Hull.Body")
+        self.source.write_bytes(prefix_fixture(names))
+        self.imported_counts = {"Door": 2, "Hull": 1}
+        self.cli("--pivots", "--merge-static", "all", "--merge-by-prefix")
+        self.assertIn("skipped", read(self.out / "LOD0/batch.json"))
+        manifest = read(self.out / "manifest.json")
+        self.assertTrue(manifest["parts"]["automatic"])
+        door, = manifest["parts"]["groups"]
+        self.assertEqual(door["nodes"], ["Door"])
+        report = group_inspect.inspect(self.out / "LOD0/model.glb", {"Door": ["Door"]}, True)
+        self.assertEqual(report["groups"]["Door"]["nodes"], ["Door"])
+        self.assertEqual(report["issues"], [dict(node=n, reason="explicit_group_conflict")
+                                            for n in names[1:3]])
+        self.assertEqual(report["body"]["triangles"], 2)
+
+    def test_game_requires_merge_static_for_prefix_mode(self):
+        with self.assertRaises(SystemExit):
+            self.cli("--merge-by-prefix")
+        self.invoke.assert_not_called()
+        self.assertFalse(self.out.exists())
 
     def test_protected_parts_and_blended_nodes(self):
         keep = self.root / "list.json"

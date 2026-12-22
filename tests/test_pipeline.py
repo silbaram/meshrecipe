@@ -263,6 +263,55 @@ class PipelineTest(unittest.TestCase):
                 job.budget.selected(self.path)
             path.write_bytes(saved)
 
+    def test_finish_rechecks_staged_delivery_before_publication(self):
+        self.verdict()
+        original = job.copy
+
+        def replace_model(src, dst):
+            sha = original(src, dst)
+            if dst.name == "model.glb":
+                self.put(dst, "different GLB")
+            return sha
+
+        with patch.object(job, "copy", replace_model), self.assertRaisesRegex(ValueError, "model.glb"):
+            job.finish(self.args)
+        self.assertFalse((self.path / "final").exists())
+        self.assertFalse(list(self.path.glob(".prepare-*")))
+        job.finish(self.args)
+        self.assertEqual(gate.selection(self.path)[0], "refined")
+
+    def test_library_preserves_base_comparison_with_latest_verified_revision(self):
+        retry = self.build("retry")
+        write(retry / "silhouette.json", dict(base_iou=.9, refined_iou=.9, delta=0., warnings=[]))
+        record = retry.parent / "result.json"
+        receipt = read(record)
+        receipt["hashes"]["silhouette.json"] = digest(retry / "silhouette.json")
+        write(record, receipt, replace=True)
+        self.verdict(decision="base")
+        job.finish(self.args)
+        self.assertEqual(gate.selection(self.path)[0], "base")
+        for name in ("compare.html", "silhouette.json"):
+            final = self.path / "final" / name
+            self.assertEqual(digest(final), digest(retry / name))
+            self.put(final, "from another version")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                library.register(self.collection, self.path)
+            final.write_bytes((retry / name).read_bytes())
+        self.assertFalse(self.collection.exists())
+
+    def test_registration_cannot_rehash_a_later_replacement_as_approved(self):
+        self.verdict()
+        job.finish(self.args)
+
+        def swap_file(*args, **kwargs):
+            checked = gate.selection(*args, **kwargs)
+            self.put(self.path / "final/model.glb", "not the selected model")
+            return checked
+
+        with patch.object(library, "selection", swap_file), self.assertRaisesRegex(ValueError, "model.glb"):
+            library.register(self.collection, self.path)
+        self.assertEqual(list(library.entries(self.collection)), [])
+
     def test_unrequested_final_anchor_cannot_be_mistaken_for_verified_positions(self):
         self.verdict()
         with redirect_stdout(io.StringIO()):
@@ -414,6 +463,43 @@ class PipelineTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     result(self.path, "base")
 
+    def test_success_flags_do_not_override_reported_lock_or_geometry_failures(self):
+        self.put(self.base / "locks.json", '["Panel"]')
+        path = self.base / "review/audit.json"
+        original = read(path)
+        for section, key, value in (("locks", "changed", [{"name": "Panel", "fields": ["mesh"]}]),
+                                    ("locks", "missing_refined", ["Panel"]),
+                                    ("locks", "missing_baseline", ["Panel"]),
+                                    ("roundtrip", "geometry_mismatched_parts", ["Panel"]),
+                                    ("roundtrip", "mismatched_parts", ["Panel"]),
+                                    ("roundtrip", "triangle_delta", 1)):
+            audit = dict(original, locks=dict(passed=True, names=["Panel"], checked=1),
+                         roundtrip=original["roundtrip"].copy())
+            audit[section][key] = value
+            write(path, audit, replace=True)
+            self.refresh_base("locks.json", "review/audit.json")
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                result(self.path, "base")
+
+    def test_receipt_cannot_relabel_a_different_render_or_model_as_reviewed(self):
+        path = self.base / "review/audit.json"
+        audit = read(path)
+        audit.update(blend_sha256=digest(self.base / "model.blend"),
+                     glb_sha256=digest(self.base / "review/model.glb"),
+                     image_sha256={f"{name}.png": digest(self.base / "review" / f"{name}.png") for name in VIEWS})
+        write(path, audit, replace=True)
+        self.refresh_base("review/audit.json")
+        result(self.path, "base")
+        for name in ("model.blend", "review/model.glb", "review/angle.png"):
+            target = self.base / name
+            saved = target.read_bytes()
+            self.put(target, "later model")
+            self.refresh_base(name)
+            with self.subTest(file=name), self.assertRaisesRegex(ValueError, name):
+                result(self.path, "base")
+            target.write_bytes(saved)
+            self.refresh_base(name)
+
     def test_extra_mask_cannot_change_views_after_start(self):
         self.spec.update(masks=True, inputs={"masks/front.png": self.put(self.path / "masks/front.png")})
         write(self.path / "job.json", self.spec, replace=True)
@@ -555,7 +641,7 @@ class PipelineTest(unittest.TestCase):
         args = SimpleNamespace(job=self.path, stage="retry", recover=False, executed_as="local",
                                locks=None, lock=["Panel","Lid"], contacts=contacts)
         for phase in ("refine.py", "review.py"):
-            for name in ("locks.json", "contacts.json"):
+            for name in ("locks.json", "contacts.json", "refine.py", "handoff.md"):
                 def change(exe, script, flags, target, log):
                     if script.name == phase:
                         write(target/name, ["Panel"] if name=="locks.json" else [], replace=True)
@@ -610,6 +696,19 @@ class PipelineTest(unittest.TestCase):
                         job.run(args)
                     self.assertFalse((work / "result.json").exists())
                     (work / "v100").mkdir()
+                if stage == "refined":
+                    def replace_base(cmd, **kw):
+                        self.put(Path(cmd[-1]))
+                        receipt = folder / "base/result.json"
+                        parent = read(receipt)
+                        view = "review/angle.png"
+                        parent["hashes"][view] = self.put(folder / "base" / parent["run"] / view, "new view")
+                        write(receipt, parent, replace=True)
+                        result(folder, "base")
+
+                    with patch.object(job.subprocess, "run", replace_base), self.assertRaisesRegex(ValueError, "초안"):
+                        job.run(args)
+                    self.assertFalse((work / "result.json").exists())
                 job.run(args)
                 path, _, audit = result(folder, stage)
                 if stage == "base":

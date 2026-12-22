@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from test_silhouette import write_png
-from records import SCRIPTS, digest, read, result
+from records import SCRIPTS, digest, read, result, verify_anchors
 import library
 
 BASE = """
@@ -37,7 +37,7 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[sys.argv.index('--out')+1])
 REFINE = """
 import bpy,sys
 bpy.ops.wm.open_mainfile(filepath=sys.argv[sys.argv.index('--base')+1])
-bpy.data.objects["Boat.Stern"].location.x -= .25/bpy.context.scene.unit_settings.scale_length
+bpy.data.objects["Boat.Stern"].location.x -= .50/bpy.context.scene.unit_settings.scale_length
 bpy.ops.wm.save_as_mainfile(filepath=sys.argv[sys.argv.index('--out')+1])
 """
 
@@ -63,10 +63,25 @@ def check(root, source=None):
         version, _, audit = result(path, stage)
         data = read(version / "review/anchors.json")
         assert data["glb_sha256"] == digest(version / "review/model.glb")
+        manifest = version / "review/anchor-pair.json"
+        pair = verify_anchors(manifest)
+        assert read(folder / "result.json")["hashes"]["review/anchor-pair.json"] == digest(manifest)
+        if stage == "base":
+            base_pair = pair
+            base_anchors = version / "review/anchors.json"
+        else:
+            assert pair["version"] != base_pair["version"]
+            print("Same GLB after moving the anchor:", data["glb_sha256"] == base_pair["hashes"]["model.glb"])
+            try:
+                verify_anchors(manifest, anchors=base_anchors)
+            except ValueError as err:
+                assert "anchors.json" in str(err), err
+            else:
+                raise AssertionError("An older anchor file passed with the selected release manifest")
         pos = data["positions"]
         assert set(pos) == {"Boat.Waterline","Boat.Stern"}
         assert all(m["name"] not in pos for m in audit["source"]["meshes"])
-        for n, x in (("Boat.Waterline", -22), ("Boat.Stern", -23.62 if stage == "base" else -23.87)):
+        for n, x in (("Boat.Waterline", -22), ("Boat.Stern", -23.62 if stage == "base" else -24.12)):
             assert max(abs(a-b) for a,b in zip(pos[n], [x,0,5])) < 1e-5, pos
         print(stage, json.dumps(pos))
     command("finish", "--choose", "refined", "--why", "regression fixture", "--visual", "anchor-only change",
@@ -74,11 +89,14 @@ def check(root, source=None):
             "--accept-warning", "source geometry kept for anchor test")
     assert read(path / "final/anchors.json") == data
     assert digest(path / "final/model.glb") == data["glb_sha256"]
+    assert verify_anchors(path / "final/anchor-pair.json", version=pair["version"]) == pair
     catalog = root / "library"
     item = library.register(catalog, path)
     receipt = library.read_entry(catalog, item)
     assert receipt["hashes"]["anchors.json"] == digest(path / "final/anchors.json")
     assert read(library.item_dir(catalog, item) / "anchors.json") == data
+    assert receipt["hashes"]["anchor-pair.json"] == digest(path / "final/anchor-pair.json")
+    assert verify_anchors(library.item_dir(catalog, item) / "anchor-pair.json", version=pair["version"]) == pair
     print("Anchor export, final receipt and library registration passed")
 
 

@@ -4,7 +4,7 @@
 
 These are selected results from the project's development log. Each experiment answers a different question. A good outline match can hide a shallow recess. An export that survives reimport may still be expensive to draw. Use these numbers to choose what to measure on your own model.
 
-[IBEX-04](#ibex-04) · [ORBIT-04](#orbit-04) · [Local integration](#local-integration) · [Desktop tests](#desktop-tests) · [MeshRecipe v1.1](#meshrecipe-v11)
+[IBEX-04](#ibex-04) · [ORBIT-04](#orbit-04) · [Local integration](#local-integration) · [Desktop tests](#desktop-tests) · [MeshRecipe v1.1](#meshrecipe-v11) · [MeshRecipe v1.2](#meshrecipe-v12)
 
 ## IBEX-04
 
@@ -117,3 +117,16 @@ Eleven requests from the UNDERTIDE project led to optional checks. The numbers b
 - A rotated harbor produced 252 candidate triangle pairs inside the specified root and rock contact region. Flower poses included outer petals at −66°, inner petals at −53°, half rotations, one reversed petal, and a return to the starting pose. Candidate intersections can include touching surfaces.
 
 These static tests leave continuous motion and live performance in the shipping game unverified.
+
+## MeshRecipe v1.2
+
+Use these checks to spot changes to names, coordinates and comparison conditions that matter to the game.
+
+| Task | What to check |
+| --- | --- |
+| Refresh and merge groups | [Pass the full previous configuration](groups.md) to separate membership changes from manual pivot changes. `--node-bounds` adds individual dimensions. `issues` is always an array. Choose [prefix-aware merging](budget.md) for name-based loaders. |
+| Check delivery and diagnose failures | Verify [attachment points and the GLB](attachments.md) with both hashes under one version. A failed [LOD quality check](game.md) keeps trial measurements and the last accepted group counts separately. The [cache write test](guide.md) is optional. |
+| Compare views and poses | Check the conditions for [static renders and gameplay captures](views.md). Label [poses](scene.md) with progress, angle source and whether the game applied vertex deformation. |
+| Check materials | The [comparison](attachments.md) includes roughness and metallic factors. `--all-used` counts materials unique to one input as well. [`materials --all-parts`](material-plan.md) lists every part sharing a material. |
+
+In Blender 5.2.2 LTS we moved one attachment point by 0.50 m and verified that the checker caught the stale coordinates. Four LODs passed with 516, 259, 119 and 50 triangles. Nearly identical reduction ratios then triggered a separate failure test. The diagnostic retained the LOD1 group counts and the exporter withheld the package. Check the actual game loader and runtime deformations separately.

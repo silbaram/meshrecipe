@@ -14,9 +14,21 @@ Repeat `--anchor` as needed on your usual build command. The same option works w
 
 ### Keep each GLB with its coordinates
 
-When you select anchors, each version gets `review/anchors.json` and the accepted model gets `final/anchors.json`. The library also retains the accepted coordinates and file hash.
+When you select anchors, keep `model.glb`, `anchors.json` and `anchor-pair.json` together. MeshRecipe saves all three in each version’s `review/` folder, copies the accepted set to `final/` and preserves it on library registration. The GLB omits the Empties. Moving the stern point by 0.50 m can leave the GLB unchanged while changing the coordinates and the release version.
 
-Check `glb_sha256` in the JSON against the adjacent GLB. The GLB omits the Empties, so moving only an anchor can leave the GLB hash unchanged. Keep each version's coordinate file alongside its GLB. Verify the coordinates before reusing them with another model or a lighter export.
+Check the selected export before sending it to a game. `verify-anchors` reads the two files beside the manifest, checks both SHA-256 hashes, the version, coordinate format and units, and prints JSON with `passed` and `version`. A mismatch stops the command with an error.
+
+```powershell
+python -B "$s/job.py" verify-anchors --manifest ./boat/final/anchor-pair.json
+```
+
+Record the approved `version` separately in the game’s release configuration. An older copy of all three files can still agree internally. Pass the independently recorded value as `$expectedVersion` to detect that swap. If the game renames the files, supply the paths explicitly.
+
+```powershell
+python -B "$s/job.py" verify-anchors --manifest ./game/boat/anchor-pair.json --glb ./game/boat/hull.glb --anchors ./game/boat/wake.json --version "$expectedVersion"
+```
+
+Earlier job records remain readable without a pair manifest. To produce a versioned set for an older model or a lighter export, run a [fresh review](materials.md) on the corresponding editable file with the intended `--anchor` names and a new output directory. Check placement in the game separately.
 
 ### Convert positions to game space
 
@@ -26,18 +38,23 @@ Apply the same placement transform as the model exactly once in the game, includ
 
 Anchors carry positions only. Use [groups and pivots](groups.md) for orientation and hierarchical rotation. To compare projected landmarks with the reference art, see the [build and review guide](run.md).
 
-## Compare emission across models
+## Compare materials across models
 
 ```powershell
 python -B "$s/job.py" compare-materials --input ./coast/audit.json ./harbor/audit.json --name Wick --out ./lamp-review
 python -B "$s/job.py" compare-materials --input ./voyage.glb ./vesper.glb --name GlowAmber
+python -B "$s/job.py" compare-materials --input ./voyage.glb ./vesper.glb --all-used --out ./palette
 ```
 
-Supply at least two distinct files. Use static GLBs with named materials or `audit.json` files that passed both the round-trip and [solid-color material checks](materials.md). Repeat `--name` for specific materials. If you omit it, the report includes only exact names found in at least two inputs. With `--out`, the command creates `index.html` and `materials.json` in a new directory. Otherwise it prints JSON.
+Supply at least two distinct files. Use static GLBs with named materials or `audit.json` files that passed both the round-trip and [solid-color material checks](materials.md). With `--out`, the command creates `index.html` and `materials.json` in a new directory. Otherwise it prints JSON.
+
+By default the report includes exact names used in at least two inputs. Repeat `--name` to select specific names, or use `--all-used` to see every material used on a mesh. The latter also reports the number of distinct names in `summary.used_materials` and the number used in just one file in `summary.single_input_materials`.
 
 For GLBs, the comparison uses only meshes attached to root nodes and their descendants in the default scene. A file with multiple scenes must declare a default scene.
 
-The report lists the parts using each material, the linear base color in RGBA, and emission color multiplied by strength. GLBs and recent audits distinguish an omitted emission field from an explicit zero. Older audits support only numeric comparisons. The report excludes game shader adjustments and texture pixels. Differences between materials with the same name leave the source files unchanged.
+The report lists the parts using each material, linear base color in RGBA, emission color multiplied by strength, roughness and metallic factors. If the GLB omits a roughness or metallic factor, its glTF default is 1. Changing only roughness gives `"differences": ["roughness"]` in JSON and highlights roughness in the HTML.
+
+Identical RGBA values can produce different visibility, so the report also compares alpha mode, the `MASK` cutoff and transmission. For a GLB with `MASK` and no cutoff, the default is 0.5. Older audits may lack the cutoff or the distinction between omitted and explicitly zero emission. Only recorded fields take part in the comparison. Check texture pixels and the game shader separately.
 
 ## Understand save notices
 

@@ -251,7 +251,50 @@ def _png_size(data, expected):
     raise ValueError("PNG IEND 누락")
 
 
-def _jpeg_size(data):
+def _upright_exif(payload, *, png=False):
+    """Inspect only the primary TIFF directory. A thumbnail can have its own orientation."""
+    # PNG eXIf starts at the TIFF header. JPEG APP1 wraps it with an Exif identifier.
+    if not png and not payload.startswith(b"Exif\0\0"):
+        return False
+    tiff = payload if png else payload[6:]
+    order = {b"II*\0": "<", b"MM\0*": ">"}.get(tiff[:4])
+    if not order or len(tiff) < 8:
+        return False
+    offset, = struct.unpack_from(order + "I", tiff, 4)
+    if not 8 <= offset <= len(tiff) - 2:
+        return False
+    count, = struct.unpack_from(order + "H", tiff, offset)
+    start = offset + 2
+    if start + count * 12 + 4 > len(tiff):
+        return False
+    for pos in range(start, start + count * 12, 12):
+        tag, kind, length, value = struct.unpack_from(order + "HHIH", tiff, pos)
+        if tag == 0x0112 and (kind, length, value) != (3, 1, 1):
+            return False
+    return True
+
+
+def _png_upright(data):
+    """Walk PNG capture chunks without decoding pixels. The caller already checked IHDR."""
+    pos, seen = 8, False
+    view = memoryview(data)
+    while pos + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, pos)
+        end = pos + 8 + length
+        if end + 4 > len(data):
+            return False
+        if kind == b"eXIf":
+            if (seen or zlib.crc32(view[pos+4:end]) != int.from_bytes(data[end:end+4], "big")
+                    or not _upright_exif(view[pos+8:end], png=True)):
+                return False
+            seen = True
+        elif kind == b"IEND":
+            return length == 0 and end + 4 == len(data)
+        pos = end + 4
+    return False
+
+
+def _jpeg_size(data, *, require_upright=False):
     """Walk a single JPEG through EOI, skipping length-prefixed metadata and stuffed bytes."""
     _check(data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"), "JPEG SOI / EOI")
     pos, size, scanned = 2, None, False
@@ -267,6 +310,8 @@ def _jpeg_size(data):
         _check(not 0xD0 <= kind <= 0xD8 and pos + 2 <= len(data), "JPEG marker")
         length = int.from_bytes(data[pos:pos+2], "big")
         _check(length >= 2 and pos + length <= len(data) - 2, "JPEG segment")
+        if require_upright and kind == 0xE1 and data.startswith(b"Exif", pos+2, pos+length):
+            _check(_upright_exif(data[pos+2:pos+length]), "JPEG EXIF orientation")
         if 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):
             _check(length >= 11 and length == 8 + 3 * data[pos+7] and size is None, "JPEG SOF")
             height, width = struct.unpack_from(">HH", data, pos+3)

@@ -32,6 +32,28 @@ The four-level defaults are `--ratios 1 .5 .225 .09 --pixels 480 210 80 0`.
 | `--pixels` | Give one minimum projected bounding-sphere diameter in pixels per level. Values must decrease and end at 0. Leave room between thresholds for the default 10% hysteresis in either direction. |
 | `--ratios 1` | For a simple model, use one level to share meshes and export without reduction or switching. |
 
+### Preserve names for prefix-based loaders
+
+If the game looks up `Island.*` and `Drift.*` separately, use `--merge-by-prefix` with `--merge-static` at each merge step. This example assumes a fully static model. For moving parts, replace `all` with a list of names to keep separate.
+
+```powershell
+python -B scripts/job.py game --glb model.glb --merge-static all --merge-by-prefix --out game-prefixed
+```
+
+To retain every name from an [already merged GLB](budget.md), omit both merge options. Using `game --merge-static all` alone can combine different prefixes again.
+
+With `--merge-by-prefix`, each LOD keeps moving parts and ambiguous nodes separate and checks group membership before and after merging. A new panel that shares the branch of a wing specified in `--groups` stays independent until you assign it.
+
+In prefix mode each level in `manifest.json` records `prefix_triangles`. The exporter compares that level's counts after reduction and before merging with the final GLB reimported in Blender (`LOD*/glb.json`). A mismatch stops publication. Only names with a nonempty prefix before a dot contribute to these counts. Moving groups have independent `group_triangles` totals. Each `LOD*/batch.json` contains a node name map or the reason the merge was skipped.
+
+### Diagnose a failed LOD
+
+In prefix mode, `last_passed.prefix_triangles` retains counts by prefix from the last accepted level. The moving-group and unassigned counts (`group_triangles` and `body_triangles`) describe the same geometry. Do not add them to the prefix totals.
+
+If all five attempts at a level fail the reduction or silhouette check, the exporter withholds the package. For `--out game`, it keeps `game.lod-failure.json` beside the requested directory. Later failures add `-2`, `-3` and so on to preserve earlier reports. The exporter skips this file if the input is invalid, Blender cannot start, or the source GLB has changed by the time it saves the report.
+
+Under `attempts`, compare `requested_ratio`, the trial `setting`, the achieved triangle fraction `actual_ratio`, all four `iou` scores and `minimum_iou`. If `below_minimum` is empty, check whether the triangle count fell from the preceding level. `last_passed` includes per-group and unassigned triangle counts at the last accepted level. Without groups, all triangles count toward `body_triangles`. For silhouette failures, try a gentler reduction such as `--ratios 1 .90 .80 .70 --pixels 480 210 80 0`.
+
 ## Add moving parts, colliders, and engine checks
 
 ```powershell

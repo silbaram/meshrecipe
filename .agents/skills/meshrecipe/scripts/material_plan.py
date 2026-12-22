@@ -26,6 +26,7 @@ def arguments(commands):
     src.add_argument("--job", type=Path, help="검수 후 채택한 작업 폴더")
     p.add_argument("--provider", choices=CHOICES, help="생략하면 재질 목록과 재사용 후보 출력")
     p.add_argument("--no-suggest", action="store_true", help="로컬 재질 추천 생략")
+    p.add_argument("--all-parts", action="store_true", help="재질마다 사용한 메시 이름 전체 표시 (기본 최대 4개)")
     p.add_argument("--brief", type=Path, help="적용할 재질 이름별 표면 묘사를 담은 JSON")
     texture.purpose_args(p)
     p.add_argument("--size", type=int, choices=(1024, 2048, 4096), help="생성 요청 타일 크기. 기본은 용도 또는 2048")
@@ -40,7 +41,7 @@ def srgb(linear):
     return "#" + "".join(channel(x) for x in linear[:3])
 
 
-def inventory(snapshot):
+def inventory(snapshot, *, all_parts=False):
     usage = {}
     for part, bindings in snapshot["bindings"].items():
         for name, n in bindings.items():
@@ -52,18 +53,21 @@ def inventory(snapshot):
         default = (mat["mode"] == "OPAQUE" and mat["rgba"][3] == 1 and
                    not mat["transmission"] and not any(mat["emission"]))
         examples = sorted(usage[name], key=lambda pair: (-pair[0], pair[1]))
+        shown = examples if all_parts else examples[:4]
         rows.append(dict(name=name, color=srgb(mat["rgba"]), count=len(examples),
-                         parts=[part for _, part in examples[:4]], default=default,
+                         parts=[part for _, part in shown], parts_truncated=len(shown) < len(examples),
+                         default=default,
                          metallic=round(mat["metallic"], 3), roughness=round(mat["roughness"], 3)))
     return rows
 
 
 def inspect_source(args, blender_exe, invoke):
+    all_parts = getattr(args, "all_parts", False)
     if args.job:
         job = args.job.resolve(strict=True)
         spec, _, audit, _ = budget.selected(job)
         material_check.require(audit)
-        rows = inventory(audit["materials"]["source"])
+        rows = inventory(audit["materials"]["source"], all_parts=all_parts)
         return spec["title"], digest(job / "final/model.blend"), rows, spec.get("fresh", False)
     blend = args.blend.resolve(strict=True)
     if not blend.is_file() or blend.suffix.lower() != ".blend":
@@ -75,7 +79,7 @@ def inspect_source(args, blender_exe, invoke):
         invoke(blender_exe(), SCRIPTS / "material_scan.py", [blend, snap], folder, folder / "scan.log")
         if digest(blend) != before:
             raise ValueError("검사 중 모델이 변경되었습니다.")
-        return blend.stem, before, inventory(read(snap)), False
+        return blend.stem, before, inventory(read(snap), all_parts=all_parts), False
 
 
 def json_file(path):

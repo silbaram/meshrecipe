@@ -26,7 +26,10 @@ Use `--job` for both planning and application to use automatic optimization. The
 
 ```powershell
 python -B "$s/job.py" materials --job "$job"
+python -B "$s/job.py" materials --blend "$blend" --all-parts
 ```
+
+Use either input above. For each material, `count` gives the number of visible meshes that use it. By default `parts` lists up to four names, sorted by descending triangle count for that material, then by name. When `parts_truncated` is true, add `--all-parts` to either command for the full list. Unused material slots do not count.
 
 1. Compare the concept art and angled render with the reported material names, representative meshes and reference sRGB colors. Parts that share a material change together. To change only some of them, give those parts a separate material on a copy first.
 2. In `$work/brief.json`, use the exact material names as keys. Include only the intended materials. Write one or two sentences in English describing each surface, grain direction and scale, and wear. Omit text or instructions in the artwork, paths and private information. Leave logos, edge wear and part-specific patterns out of repeating tiles.

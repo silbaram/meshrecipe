@@ -100,3 +100,16 @@ class MaterialTest(unittest.TestCase):
             broken["materials"][k] = v
             with self.subTest(field=k), self.assertRaises(ValueError):
                 check.require(broken, legacy=True)
+
+    def test_invalid_counts_cannot_cancel_out_or_hide_duplicate_parts(self):
+        for glass_count in (-1, 0.5, True):
+            original = state()
+            original["bindings"]["Cab"] = {"Glass": glass_count, "Body": 36 - glass_count}
+            report = check.compare(original, original, original, [])
+            audit = dict(source=dict(objects=1, meshes=[dict(name="Cab", triangles=36)]), materials=report)
+            with self.subTest(count=glass_count), self.assertRaises(ValueError):
+                check.require(audit)
+        report = check.compare(state(), state(), state(), [])
+        meshes = [dict(name="Cab", triangles=1), dict(name="Cab", triangles=36)]
+        with self.assertRaises(ValueError):
+            check.require(dict(source=dict(objects=1, meshes=meshes), materials=report))

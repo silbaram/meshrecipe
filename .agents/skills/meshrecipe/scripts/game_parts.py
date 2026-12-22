@@ -200,29 +200,31 @@ def _cylinder(nodes, group, epsilon):
                 radius=max(epsilon, radius), height=max(epsilon, hi - lo))
 
 
-def group_nodes(name, entry):
+def group_nodes(name, entry, *, used=None):
     """Validate membership before expanding a draft, independently of parent order."""
     if not isinstance(name, str) or not name.strip():
         raise ValueError("비어 있는 그룹 이름입니다.")
     hints = entry if isinstance(entry, dict) else {"nodes": entry}
     names = hints.get("nodes")
     if (hints.keys() - {"nodes", "center", "axis", "kind", "parent"}
-            or not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names)):
+            or not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names)):
         raise ValueError(f"그룹 설정과 노드 목록을 확인하세요. {name}")
-    return names
-
-
-def _groups(requested, bounds, indices):
-    used, result = set(), []
-    for name, entry in requested.items():
-        names = group_nodes(name, entry)
-        hints = entry if isinstance(entry, dict) else {}
+    if "kind" in hints and hints["kind"] not in ("wheel", "pan", "tilt", "hinge", "generic"):
+        raise ValueError(f"지원하지 않는 그룹 종류입니다. {name}")
+    if used is not None:
         for node in names:
-            if node not in bounds:
-                raise ValueError(f"{name} 그룹에서 노드를 찾을 수 없습니다. {node}")
             if node in used:
                 raise ValueError(f"{name} 그룹에 중복된 노드가 있습니다. {node}")
             used.add(node)
+    return names
+
+
+def group_hierarchy(requested):
+    """Resolve kinds and default parents without requiring geometry from the old GLB."""
+    used, result = set(), []
+    for name, entry in requested.items():
+        names = group_nodes(name, entry, used=used)
+        hints = entry if isinstance(entry, dict) else {}
         kind = hints.get("kind", _kind(name))
         if "kind" not in hints and kind == "generic":
             labels = set().union(*map(_words, names))
@@ -234,20 +236,17 @@ def _groups(requested, bounds, indices):
                 kind = "pan"
             elif labels & HINGE:
                 kind = "hinge"
-        if kind not in ("wheel", "pan", "tilt", "hinge", "generic"):
-            raise ValueError(f"지원하지 않는 그룹 종류입니다. {name}")
-        override = _vector(hints["axis"], axis=True) if "axis" in hints else None
-        center, axis = _pivot(name, kind, names, bounds, override)
-        result.append(dict(name=name, kind=kind, nodes=names,
-                           node_indices=[indices[n] for n in names],
-                           center=_vector(hints.get("center", center)),
-                           axis=override or list(axis)))
+        result.append(dict(name=name, kind=kind, nodes=names))
     pans = [g["name"] for g in result if g["kind"] == "pan"]
     for group in result:
         entry = requested[group["name"]]
         parent = pans[0] if group["kind"] == "tilt" and len(pans) == 1 else ""
         group["parent"] = entry.get("parent", parent) if isinstance(entry, dict) else parent
-    ordered, known = [], {""}
+    return result, used
+
+
+def parent_order(result, *, implicit_roots=()):
+    ordered, known = [], {"", *implicit_roots}
     while len(ordered) < len(result):
         ready = [g for g in result if g["name"] not in known and isinstance(g["parent"], str)
                  and g["parent"] in known]
@@ -255,7 +254,23 @@ def _groups(requested, bounds, indices):
             raise ValueError("상위 그룹 참조 오류 또는 순환 관계입니다.")
         ordered.extend(ready)
         known.update(g["name"] for g in ready)
-    return ordered, bounds.keys() - used
+    return ordered
+
+
+def _groups(requested, bounds, indices):
+    result, used = group_hierarchy(requested)
+    for group in result:
+        name, names = group["name"], group["nodes"]
+        entry = requested[name]
+        hints = entry if isinstance(entry, dict) else {}
+        for node in names:
+            if node not in bounds:
+                raise ValueError(f"{name} 그룹에서 노드를 찾을 수 없습니다. {node}")
+        override = _vector(hints["axis"], axis=True) if "axis" in hints else None
+        center, axis = _pivot(name, group["kind"], names, bounds, override)
+        group.update(node_indices=[indices[n] for n in names],
+                     center=_vector(hints.get("center", center)), axis=override or list(axis))
+    return parent_order(result), bounds.keys() - used
 
 
 def resolve(doc, nodes, groups):
@@ -280,7 +295,12 @@ def triangle_counts(doc, groups, expected):
     mesh_counts = [sum(doc["accessors"][p["indices"]]["count"] // 3 for p in mesh["primitives"])
                    for mesh in doc["meshes"]]
     roots = [doc["nodes"][i] for i in doc["scenes"][0]["nodes"]]
-    remaining = {node["name"]: mesh_counts[node["mesh"]] for node in roots}
+    return group_counts({node["name"]: mesh_counts[node["mesh"]] for node in roots}, groups, expected)
+
+
+def group_counts(node_triangles, groups, expected):
+    """Reconcile per-node totals from either an exported GLB or an accepted LOD trial."""
+    remaining = node_triangles.copy()
     counts = {}
     for group in groups:
         try:

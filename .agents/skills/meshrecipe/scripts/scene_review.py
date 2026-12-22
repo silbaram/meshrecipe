@@ -60,6 +60,23 @@ def _model(key, row, index, pin):
     return dict(model, triangles=stats["triangles"], nodes=list(nodes), resolved_groups=groups)
 
 
+def _pose_metadata(metadata, poses):
+    """Labels supplied by the game or artist. Only poses contains transform inputs."""
+    if not isinstance(metadata, dict) or metadata.keys() - poses.keys():
+        raise ValueError("pose_metadata의 키는 original 또는 poses에 있는 자세 이름이어야 합니다.")
+    for name, fields in metadata.items():
+        if (not isinstance(fields, dict) or not fields
+                or fields.keys() - {"progress", "angle_source", "vertex_deformation_applied"}):
+            raise ValueError(f"pose_metadata의 진행률, 각도 출처와 정점 변형 여부를 확인하세요  {name}")
+        if "progress" in fields and (not number(fields["progress"]) or not 0 <= fields["progress"] <= 1):
+            raise ValueError(f"{name}의 progress는 0 이상 1 이하의 수여야 합니다.")
+        if "angle_source" in fields and not label(fields["angle_source"]):
+            raise ValueError(f"{name}의 angle_source에 각도 출처를 적어 주세요.")
+        if "vertex_deformation_applied" in fields and type(fields["vertex_deformation_applied"]) is not bool:
+            raise ValueError(f"{name}의 vertex_deformation_applied는 true 또는 false로 지정하세요.")
+    return metadata
+
+
 def _checks(spec, models):
     meshes = {k + ":" + n for k, row in models.items() for n in row["nodes"]}
     groups = {k + ":" + g["name"] for k, row in models.items() for g in row["resolved_groups"]}
@@ -86,7 +103,10 @@ def _checks(spec, models):
     if (not isinstance(views, list) or not views or any(v not in VIEWS for v in views)
             or len(set(views)) != len(views)):
         raise ValueError("views는 angle, side, top을 중복 없이 지정하세요.")
-    return dict(models=models, poses={"original": {}, **poses}, contacts=pairs, views=views, size=SIZE)
+    plan = dict(models=models, poses={"original": {}, **poses}, contacts=pairs, views=views, size=SIZE)
+    if "pose_metadata" in spec:
+        plan["pose_metadata"] = _pose_metadata(spec["pose_metadata"], plan["poses"])
+    return plan
 
 
 def prepare(path, root):
@@ -103,7 +123,7 @@ def prepare(path, root):
 
     source, _ = pin(path.name, "spec.json")
     spec = read(source, unique=True)
-    if (not isinstance(spec, dict) or spec.keys() - {"models", "poses", "views", "contacts"}
+    if (not isinstance(spec, dict) or spec.keys() - {"models", "poses", "pose_metadata", "views", "contacts"}
             or not isinstance(spec.get("models"), dict) or not spec["models"]):
         raise ValueError("장면 JSON의 models에 모델을 한 개 이상 지정하세요.")
     models = {key: _model(key, row, i, pin) for i, (key, row) in enumerate(spec["models"].items())}
@@ -114,12 +134,26 @@ def report(data):
     def safe(name):
         return "".join(c if c.isalnum() or c in " .:-" else f"&#{ord(c)};" for c in name)
 
+    def pose_label(meta):
+        progress = f"{meta['progress'] * 100:.8g}%" if "progress" in meta else "미지정"
+        source = safe(meta.get("angle_source", "미지정"))
+        deformed = {True: "적용", False: "미적용", None: "미지정"}[meta.get("vertex_deformation_applied")]
+        return f"진행률 {progress} · 각도 출처 {source} · 게임 정점 변형 {deformed}"
+
     views = data["views"]
+    metadata = data.get("pose_metadata", {})
+    columns = ["자세", *(["입력한 자세 정보"] if metadata else []), *views]
     lines = ["# 장면과 회전 자세 검수", "", "glTF Y-up · 미터 · 전체 자세에 고정한 정투영 카메라",
-             "", "| 자세 | " + " | ".join(views) + " |", "|---|" + "---|"*len(views)]
+             "", "| " + " | ".join(columns) + " |", "|" + "---|"*len(columns)]
     for row in data["results"]:
         images = [f"![{v}]({row['images'][v]})" for v in views]
-        lines.append("| " + " | ".join([safe(row["name"]), *images]) + " |")
+        cells = [safe(row["name"])]
+        if metadata:
+            cells.append(pose_label(metadata.get(row["name"], {})))
+        lines.append("| " + " | ".join([*cells, *images]) + " |")
+    if metadata:
+        lines += ["", "진행률과 게임의 정점 변형 여부는 입력한 정보다. 검수에는 지정한 회전각만 적용한다. "
+                  "진행률과 각도의 관계, 정점 변형은 게임에서 확인한다."]
     for row in data["results"]:
         if not row["contacts"] and len(data["poses"]) == 1:
             continue
@@ -160,6 +194,8 @@ def run(args, blender_exe, invoke):
             raise ValueError("장면 검수 기록 불일치")
         images = {}
         for i, row in enumerate(result["results"]):
+            if row["name"] in plan.get("pose_metadata", {}):
+                row["pose_metadata"] = plan["pose_metadata"][row["name"]]
             checks = row["contacts"]
             if (len(checks) != len(plan["contacts"])
                     or any(any(actual.get(k) != v for k, v in expected.items())

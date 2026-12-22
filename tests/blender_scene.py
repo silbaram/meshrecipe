@@ -45,10 +45,14 @@ def test_scene(root):
               dict(cross, region_m=dict(min=[1, -2, -2], max=[3, 1, 4])),
               dict(cross, region_m=dict(min=[6]*3, max=[8]*3)), parallel, dict(parallel, tolerance_m=1.99)]
     poses = dict(up={"a:Tip": -60}, down={"a:Tip": 60}, reset={"a:Tip": 0})
-    write(root/"request.json", dict(models=models, contacts=checks, poses=poses))
+    metadata = dict(up=dict(progress=.5, angle_source="game", vertex_deformation_applied=True),
+                    reset=dict(progress=.5, angle_source="control", vertex_deformation_applied=False))
+    write(root/"request.json", dict(models=models, contacts=checks, poses=poses, pose_metadata=metadata))
     scratch = root/"private"
     scratch.mkdir()
     plan, _ = scene_review.prepare(root/"request.json", scratch)
+    assert plan["pose_metadata"] == metadata
+    assert plan["poses"]["up"] == {"a:Tip": -60}
     objects = worker.load(plan["models"], scratch)
     original = worker.measure(objects, plan, "original")
     rows = original["contacts"]
@@ -64,6 +68,8 @@ def test_scene(root):
         assert worker.contact(objects, test)["status"] == "near"
         assert worker.contact(objects, dict(test, tolerance_m=.09999))["status"] == "gap"
     up, down, reset = [worker.measure(objects, plan, pose) for pose in poses]
+    without_labels = {k: v for k, v in plan.items() if k != "pose_metadata"}
+    assert up == worker.measure(objects, without_labels, "up")
     assert up["group_bounds_m"] != down["group_bounds_m"]
     assert original["group_bounds_m"] == reset["group_bounds_m"]
     assert original["contacts"] == reset["contacts"]

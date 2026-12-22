@@ -59,7 +59,7 @@ Edges may be closer than the sampled vertices. Complete containment and coplanar
 
 ## Compare rotation axes and poses
 
-Use a separate spec to compare a flower at rest, closed, and halfway closed.
+Use a separate spec to compare a flower at rest, closed, at half the closing angles, and at 50% opening progress. The example angles are illustrative. Substitute the values from your game.
 
 ```json
 {
@@ -82,7 +82,19 @@ Use a separate spec to compare a flower at rest, closed, and halfway closed.
       "flower:Vesper.Inner0": -26.5, "flower:Vesper.Inner1": -26.5,
       "flower:Vesper.Inner2": -26.5, "flower:Vesper.Inner3": -26.5,
       "flower:Vesper.Inner4": -26.5, "flower:Vesper.Inner5": -26.5
+    },
+    "game50": {
+      "flower:Vesper.Outer0": -41.25, "flower:Vesper.Outer1": -41.25,
+      "flower:Vesper.Outer2": -41.25, "flower:Vesper.Outer3": -41.25,
+      "flower:Vesper.Outer4": -41.25, "flower:Vesper.Outer5": -41.25,
+      "flower:Vesper.Inner0": -30, "flower:Vesper.Inner1": -30,
+      "flower:Vesper.Inner2": -30, "flower:Vesper.Inner3": -30,
+      "flower:Vesper.Inner4": -30, "flower:Vesper.Inner5": -30
     }
+  },
+  "pose_metadata": {
+    "half": {"angle_source":"half of bud angles"},
+    "game50": {"progress":0.5, "angle_source":"game", "vertex_deformation_applied":true}
   },
   "views": ["side", "top"]
 }
@@ -95,6 +107,20 @@ Each pose maps `model:group` to a rotation in degrees. All poses start from `ori
 The `half` pose uses half of each angle in `bud`. To check the direction of rotation, copy `bud` under a new pose name and change only `Outer0` to +66°. Review `group_overlaps` for possible intersections between groups in the same file at each pose. Decide which overlaps are intentional. Use `contacts` to check ungrouped parts or relationships between files.
 
 If you omit `views`, placement checks use the oblique `angle` view. Pose comparisons use `side` from +Z and `top` from +Y. You can combine all three. Within a run, the camera center, width, and distance stay fixed to fit every pose.
+
+### Label a pose with game data
+
+Enter the actual angles calculated by the game in `poses`. The optional `pose_metadata` object uses the same pose names, including `original` if needed. Supply one or more fields per entry.
+
+| Field | Meaning |
+| --- | --- |
+| `progress` | Game progress from 0 to 1 inclusive, such as the fraction a flower has opened |
+| `angle_source` | A nonempty string identifying how the angles were obtained |
+| `vertex_deformation_applied` | Whether the game applied vertex deformation, as `true` or `false`. Omit it if unknown. |
+
+Here `half` uses −33° on the outer petals and has no recorded opening progress. At `game50` the supplied angle is −41.25° at 50% progress. The tool rotates by the supplied angles in both cases. It leaves interpolation and vertex deformation to the game.
+
+The `report.md` table displays the supplied labels and marks omitted values as unspecified. The `scene.json` file keeps `pose_metadata` by name and on each annotated row in `results`. The flags describe the input. Verify their effects in the game.
 
 ## Read the report
 

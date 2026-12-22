@@ -86,10 +86,39 @@ python -B "$s/job.py" optimize --job "$job" --purpose mobile --manifest "$work/m
 ```
 
 - With `--job`, locked parts and contact pairs also stay separate. Both input modes preserve nodes with alpha blending, transmission, or fully transparent masks. If fewer than two eligible static meshes remain, the command reports `skipped` and keeps the separate version. The list applies only during merging. It creates neither reduction locks nor pivots.
-- Static parts become one mesh with primitives grouped by material index, even if names are missing or duplicated. Faces without assigned materials stay in a separate default group.
-- The supported input is a MeshRecipe-style GLB with independent root meshes, no transforms, indexed triangles, positions, normals, and optional UV0 and UV1. The merge stops for inconsistent UV layouts among static meshes, hierarchies, rigs, animation, or morph targets.
+- By default, static parts become one `MeshRecipe Static` mesh. Each output mesh groups primitives by material index, even if material names are missing or duplicated. Faces without assigned materials stay in a separate default group.
+- The supported input is a MeshRecipe-style GLB with independent root meshes, no transforms, indexed triangles, positions, normals, and optional UV0 and UV1. The merge stops for inconsistent UV layouts within a batch, hierarchies, rigs, animation, or morph targets.
 - A standalone merge writes `<out>/model.glb`. A merge after reduction or material processing writes `<out>/merged/model.glb`. If merging fails, the preceding separate result remains available.
 - Read `audit.json` for the separate and merged part lists and the comparison of triangle coordinates, ordering, normals, UVs, and embedded images by material. Check `roundtrip.json` for Blender reimport results. Measure draw calls and FPS in the engine. Primitive counts alone cannot predict them.
+
+### Keep groups that the game finds by prefix
+
+If a loader finds islands by looking for `Island.*`, add `--merge-by-prefix` to `optimize --merge-static`. For example, on a fully static model, `Island.Rock` and `Island.Sand` become `Island.Static`, while `Drift.Board` and `Drift.Rope` become `Drift.Static`. The default merge loses those prefixes.
+
+```powershell
+python -B "$s/job.py" optimize --glb "$work/model.glb" --merge-static all --merge-by-prefix --out "$work/grouped"
+python -B "$s/job.py" inspect --glb "$work/grouped/model.glb" --group-by-prefix --out "$work/grouped-check"
+```
+
+The first dot defines the group, using the same rules as [prefix inspection](groups.md). Nodes with missing or malformed prefixes or ambiguous names stay separate. Each group needs at least two eligible nodes. If none qualify, the command returns `skipped` and writes no merged GLB. If `Island.Static` or `Island.Static.Hinge` already exists, the new name starts at `Island.Static_001` and skips occupied branches. This keeps the merged node separate from a protected child during inspection.
+
+If the game uses group aliases that differ from node names, supply the [group configuration](groups.md) before merging. In `optimize`, `--groups` requires both `--merge-static` and `--merge-by-prefix`.
+
+```powershell
+python -B "$s/job.py" optimize --glb "$work/model.glb" --merge-static "$work/moving.json" --merge-by-prefix --groups "$work/groups.json" --out "$work/grouped-safe"
+```
+
+Explicit group members stay separate along with the protected nodes. If `Boat.Rudder` belongs to a group named `Boat.Static`, the merged node becomes `Boat.Static_001`. Assigning every part explicitly may leave no eligible pair. Supply the same aliases from the first merge because the GLB node names alone cannot reveal them.
+
+Parts flagged as ambiguous by `inspect --group-by-prefix` also stay separate. For example, assigning `Tern.WingL.Hinge` to its own group keeps a new `Tern.WingL.Panel` separate from the tail. After a merge, check `checks.group_membership_equal` in `audit.json` for the result of comparing each source node's group with its output group.
+
+`optimize` checks joint types and parents using the explicitly assigned parts. It can fill in a missing parent group from an unambiguous GLB prefix. For `game`, include the required parent groups and their nodes in the file.
+
+For [game packages](game.md), use `game --merge-static` with `--merge-by-prefix` to preserve prefixes at each LOD.
+
+Use an exact-name list in place of `all` for nodes that must keep their names. The command checks triangle counts by prefix in the GLB and again after Blender reimport. In `audit.json`, `node_map` maps each input name to its output name. Compare `before.prefix_triangles` and `after.prefix_triangles` with the counts from your game loader. Regenerate or update any group file that lists merged nodes by their old names.
+
+Counts use the exact nonempty prefix before the first dot. For example, `Island.Rock` and `Island.rock` stay separate and both count toward `Island`. Names without a dot have no prefix total. Use `ConvertFrom-Json -AsHashtable` in PowerShell 7 to read keys that differ only in case.
 
 ## Interpret the results
 

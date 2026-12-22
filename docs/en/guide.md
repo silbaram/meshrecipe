@@ -46,6 +46,8 @@ $info.roles.Count
 
 Expect a Blender executable, Python version, skill location, output directories, and **8** roles. If you use a custom install path, set `$skillRoot` to that location. If Blender is missing, set `$env:BLENDER_EXE` to the full path to your Blender executable and repeat the check. The [runner guide](run.md) covers discovery and command-line options.
 
+If the log reports a thumbnail error, run `python -B $runner doctor --check-thumbnail-cache "cache folder"` with the actual folder from the log. In `thumbnail_cache`, `exists` reports whether the path exists and `writable` reports a temporary write test. A `null` means the test could not be performed. Missing folders stay untouched. Model and render save failures still stop the job.
+
 ## 3. Attach a reference
 
 Use one image, a sheet with multiple views, or separate front, left, right, and rear images. State a known dimension if scale matters. Mention any conflicting views and say which one to trust. For a first run, paste this into Codex with your image attached.

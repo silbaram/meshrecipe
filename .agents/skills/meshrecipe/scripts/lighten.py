@@ -206,8 +206,8 @@ def main():
     baseline = review.material_snapshot()
     stats = reduce_parts(plan)
     stats["source_materials"] = baseline
-    write(args.work / "changes.json", stats)
     if not stats["changed"]:
+        write(args.work / "changes.json", stats)
         return
     if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=str(out)):
         raise RuntimeError("Could not save lightweight candidate")
@@ -216,6 +216,8 @@ def main():
     source = args.work / "baseline"
     source.mkdir()
     review.render(review.snapshot(), plan["frame"], source, alpha=True)
+    stats["baseline_image_sha256"] = review.view_hashes(source)
+    write(args.work / "changes.json", stats)
 
 
 if __name__ == "__main__":

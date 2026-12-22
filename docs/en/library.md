@@ -65,4 +65,6 @@ python -B "$s\library.py" index
 
 `verify` fails if a version folder lacks a manifest or has a broken parent link. Restore missing manifests before rebuilding the index.
 
+For entries with anchors, registration, `show`, and `verify` check the coordinate format in `anchors.json` and compare its `glb_sha256` with the hash of `model.glb`. If [`anchor-pair.json`](attachments.md) is present, they also check the release version of both files. Older entries without a release version remain readable. When two sets of coordinates use the same GLB, the GLB hash alone cannot identify which set shipped.
+
 For jobs with a selection record, the job specification, analysis, and stage verification records must match the reviewed versions. Only when migrating a legacy job without a selection record, with its reference and `result.json` still intact, use `register --job $job --stage refined --family <family> --title <title> --tag <keyword>`. Supply the actual accepted stage and verify that its hashes match. External scripts without validation records are excluded from automatic search results.

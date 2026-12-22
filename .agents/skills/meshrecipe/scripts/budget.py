@@ -10,7 +10,7 @@ import quality_gate
 import glb_stats
 import material_check
 import targets
-from records import SCRIPTS, VIEWS, checked_spec, copy, digest, file_in, read, verify, write
+from records import SCRIPTS, VIEWS, checked_spec, copy, digest, file_in, read, verify, verify_review_hashes, write
 import silhouette
 
 
@@ -134,6 +134,7 @@ def for_texture(job, request, purpose, blender_exe, invoke):
         raise ValueError("경량본과 검증한 모델의 해시가 다르거나 누락됐습니다.")
     verify(folder, result["hashes"])
     reduced = read(folder / "review/audit.json")
+    verify_review_hashes(reduced, hashes)
     validate(audit, reduced, expected, read(folder / "trial/changes.json"))
     after = reduced["source"]["triangles"]
     status, _ = verdict(expected, after, glb_stats.measure(picked / "review/model.glb"),
@@ -354,8 +355,19 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
         if (folder / "compare.html").is_file():
             report += ["", "[6시점 비교](compare.html) · [검증 기록](review/audit.json)"]
         (folder / "report.md").write_text("\n".join(report)+"\n", encoding="utf-8")
-        outcome["hashes"] = {p.relative_to(folder).as_posix(): digest(p) for p in folder.rglob("*")
-                             if p.is_file() and p.suffix not in {".log", ".blend1"}}
+        hashes = {p.relative_to(folder).as_posix(): digest(p) for p in folder.rglob("*")
+                  if p.is_file() and p.suffix not in {".log", ".blend1"}}
+        if emitted:
+            # The comparison can take time. Only promote the exact files Blender reviewed.
+            if hashes["review/audit.json"] != review_sha:
+                raise ValueError("경량 후보의 검수 기록이 변경되었습니다.")
+            hashes["model.blend"] = hashes["trial/model.blend"]
+            hashes["model.glb"] = hashes["review/model.glb"]
+            verify_review_hashes(read(review / "audit.json"), hashes)
+            for source in (work / "model.blend", review / "model.glb"):
+                if copy(source, folder / source.name) != hashes[source.name]:
+                    raise ValueError(f"경량본 복사 중 파일이 변경되었습니다. {source.name}")
+        outcome["hashes"] = hashes
         write(folder / "result.json", outcome)
         print(f"{status}  {before:,} → {after:,} / {budget:,}  {message}\n{folder}")
         return status in {"already_within", "met", "within_range"}
@@ -392,17 +404,21 @@ def optimize(job, request, out, blender_exe, invoke, purpose=None):
     outcome.update(metrics)
     if "after_glb" not in outcome or status == "rejected":
         return complete(status, message)
+    review_sha = digest(review / "audit.json")
     # Both comparisons use the same alpha background, even for RGB-only jobs.
     baseline = work / "baseline"
-    for name in ("audit.json", "roundtrip.png"):
-        copy(picked / "review" / name, baseline / name)
+    copy(picked / "review/roundtrip.png", baseline / "roundtrip.png")
+    if "image_sha256" in original:
+        # The five alpha views are new. Only the round-trip image comes from the selection.
+        images = read(work / "changes.json")["baseline_image_sha256"]
+        images["roundtrip.png"] = original["image_sha256"]["roundtrip.png"]
+        write(baseline / "audit.json", dict(original, image_sha256=images, alpha=True))
+    else:
+        copy(picked / "review/audit.json", baseline / "audit.json")
     subprocess.run([sys.executable, "-B", str(SCRIPTS / "compare.py"),
                     "--base", str(baseline), "--refined", str(review),
                     "--reference", str(job / spec["reference"]), "--labels", "채택본", "경량 후보",
                     "--out", str(folder / "compare.html")], check=True)
-    if status in {"met", "within_range"}:
-        copy(work / "model.blend", folder / "model.blend")
-        copy(review / "model.glb", folder / "model.glb")
     return complete(status, message)
 
 

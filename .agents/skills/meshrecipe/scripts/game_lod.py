@@ -204,6 +204,7 @@ def generate(source, root, ratios):
     previous = stats["triangles"]
     accepted = nodes
     levels = [dict(triangles=previous, ratio=1., iou=dict.fromkeys(VIEWS, 1.))]
+    attempts = []
     for level, ratio in enumerate(ratios[1:], 1):
         minimum = (.98, .96, .93)[level - 1]
         ceiling = levels[-1].get("setting", 1.)
@@ -213,9 +214,17 @@ def generate(source, root, ratios):
             count = sum(len(ix) // 3 for rows in result.values() for _,_,ix in rows)
             iou = measure(result, center, radius, reference)
             print("LOD", level, setting, count, iou, flush=True)
-            if count < previous and min(iou.values()) >= minimum:
+            below = [view for view, score in iou.items() if score < minimum]
+            passed = count < previous and not below
+            attempts.append(dict(lod=level, attempt=attempt+1, requested_ratio=ratio, setting=setting,
+                                 triangles=count, previous_triangles=previous, actual_ratio=count/stats["triangles"],
+                                 iou=iou, minimum_iou=minimum, below_minimum=below, passed=passed))
+            if passed:
                 break
         else:
+            totals = mesh_batch.node_triangles(accepted)
+            write(root / "lod-failure.json", dict(failed_lod=level, attempts=attempts,
+                  last_passed=dict(lod=level-1, triangles=previous, node_triangles=totals)))
             raise ValueError(f"LOD{level} 감축 또는 윤곽 검사 실패 ({count}개 / {previous}개, IoU {iou}, 하한 {minimum}). 비율을 조절하세요.")
         with (root / f"level{level}.glb").open("xb") as stream:
             mesh_batch._write(stream, doc, images, result, set(result))
@@ -239,7 +248,7 @@ def main():
     else:
         for path in map(Path, plan["verify"]):
             report = {}
-            batch_check.inspect(path, report)
+            batch_check.inspect(path, report, by_prefix=plan.get("by_prefix", False))
             write(path.with_name("glb.json"), dict(passed=True, **report))
 
 

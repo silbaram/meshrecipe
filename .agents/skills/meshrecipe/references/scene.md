@@ -41,6 +41,8 @@ python -B scripts/job.py scene --spec scene.json --out scene-check
 
 ## 회전축과 자세 비교
 
+꽃의 기본 자세, 봉오리, 회전각 절반, 개화율 50%를 비교한다. 아래 각도는 설명을 위한 예시다. 실제 게임에서 계산한 값으로 바꾼다.
+
 ```json
 {
   "models": {
@@ -62,7 +64,19 @@ python -B scripts/job.py scene --spec scene.json --out scene-check
       "flower:Vesper.Inner0": -26.5, "flower:Vesper.Inner1": -26.5,
       "flower:Vesper.Inner2": -26.5, "flower:Vesper.Inner3": -26.5,
       "flower:Vesper.Inner4": -26.5, "flower:Vesper.Inner5": -26.5
+    },
+    "game50": {
+      "flower:Vesper.Outer0": -41.25, "flower:Vesper.Outer1": -41.25,
+      "flower:Vesper.Outer2": -41.25, "flower:Vesper.Outer3": -41.25,
+      "flower:Vesper.Outer4": -41.25, "flower:Vesper.Outer5": -41.25,
+      "flower:Vesper.Inner0": -30, "flower:Vesper.Inner1": -30,
+      "flower:Vesper.Inner2": -30, "flower:Vesper.Inner3": -30,
+      "flower:Vesper.Inner4": -30, "flower:Vesper.Inner5": -30
     }
+  },
+  "pose_metadata": {
+    "half": {"angle_source":"봉오리 각도의 절반"},
+    "game50": {"progress":0.5, "angle_source":"게임", "vertex_deformation_applied":true}
   },
   "views": ["side", "top"]
 }
@@ -72,6 +86,20 @@ python -B scripts/job.py scene --spec scene.json --out scene-check
 - `poses`에는 자세별로 `모델:그룹`과 회전각을 도 단위로 쓴다. 각 자세는 기본 자세인 `original`에서 시작한다. 빠진 그룹은 자체 회전이 0°이고 부모 회전은 따른다. 원본 glTF의 중심과 축에서 자식 회전, 부모 회전, 모델 배치를 순서대로 적용한다.
 - 위 예시의 `half`는 두 각도의 절반으로 정한 정지 자세다. 부호를 확인하려면 `bud`를 새 자세 이름으로 복사해 `Outer0`만 66°로 바꿔 본다. 자세마다 같은 파일의 그룹 간 겹침 후보를 `group_overlaps`에 남긴다. 겹침의 의도는 제작자가 판단한다. 미등록 부위나 파일 사이의 관계는 `contacts`로 지정한다.
 - `views`를 생략하면 배치에는 사선 `angle`, 자세 비교에는 옆면 `side`(＋Z에서 관찰)와 윗면 `top`(＋Y에서 관찰)을 쓴다. 세 방향을 조합할 수 있다. 한 번의 실행에서 전체 자세가 들어오도록 중심, 폭과 거리를 한 번 계산해 고정한다.
+
+### 자세별 게임 정보 기록
+
+게임에서 계산한 실제 회전각을 `poses`에 입력한다. 선택 사항인 `pose_metadata`에는 같은 자세 이름을 쓰며 필요하면 `original`도 지정할 수 있다. 각 자세에는 아래 항목을 하나 이상 입력한다.
+
+| 항목 | 의미 |
+| --- | --- |
+| `progress` | 개화율 등 게임 진행률을 0 이상 1 이하의 수로 입력한다. |
+| `angle_source` | 각도를 어떻게 얻었는지 빈칸이 아닌 문자열로 적는다. |
+| `vertex_deformation_applied` | 게임에서 정점 변형을 적용했으면 `true`, 적용하지 않았으면 `false`로 지정한다. 모르면 생략한다. |
+
+위 예시의 `half`는 바깥 꽃잎을 −33° 회전하고 개화율은 지정하지 않았다. `game50`은 개화율 50%에서 입력한 각도가 −41.25°다. 두 경우 모두 입력한 각도를 그대로 적용한다. 진행률에 따른 각도 계산과 정점 변형은 게임에서 처리한다.
+
+`report.md`의 표에는 자세별 입력 정보가 표시되고 빠진 값은 미지정으로 남는다. `scene.json`에는 이름별 `pose_metadata`와 해당 `results` 항목의 `pose_metadata`가 함께 기록된다. 입력한 정보가 실제 동작에 미치는 영향은 게임에서 확인한다.
 
 ## 결과 읽기
 

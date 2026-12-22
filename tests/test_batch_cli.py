@@ -12,7 +12,7 @@ import batch
 import job
 from records import digest, read, write
 from test_budget import audit
-from test_mesh_batch import fixture, encode
+from test_mesh_batch import fixture, encode, prefix_fixture
 
 
 class BatchCliTest(unittest.TestCase):
@@ -49,13 +49,15 @@ class BatchCliTest(unittest.TestCase):
     def test_standalone_and_combined_outputs(self):
         with patch.object(batch, "publish") as publish, patch.object(job.texture, "repack") as repack:
             self.cli("--glb", self.source, "--merge-static", self.names)
-            publish.assert_called_once_with(self.source, self.out, {"Wheel"}, job.blender_exe, job.invoke)
+            publish.assert_called_once_with(self.source, self.out, {"Wheel"}, job.blender_exe, job.invoke,
+                                            by_prefix=False)
             repack.assert_not_called()
             publish.reset_mock()
-            self.cli("--glb", self.source, "--texture-limit", 1024, "--merge-static", "all")
+            self.cli("--glb", self.source, "--texture-limit", 1024, "--merge-static", "all", "--merge-by-prefix")
             repack.assert_called_once()
             publish.assert_called_once_with(self.out / "model.glb", self.out / "merged", set(),
-                                            job.blender_exe, job.invoke, expected_sha=repack.return_value)
+                                            job.blender_exe, job.invoke, expected_sha=repack.return_value,
+                                            by_prefix=True)
             publish.reset_mock()
             self.cli("--glb", self.source, "--texture-limit", 1024)
             publish.assert_not_called()
@@ -71,9 +73,97 @@ class BatchCliTest(unittest.TestCase):
                 self.cli("--job", self.root, "--merge-static", "all")
             publish.assert_not_called()
             self.out = self.root / "optimized/game"
-            self.cli("--job", self.root, "--merge-static", "all")
+            self.cli("--job", self.root, "--merge-static", "all", "--merge-by-prefix")
             publish.assert_called_once_with(self.root / "final/model.glb", self.out, {"Fixed", "Joint"},
-                                            job.blender_exe, job.invoke, expected_sha=digest(reviewed))
+                                            job.blender_exe, job.invoke, expected_sha=digest(reviewed),
+                                            by_prefix=True)
+
+    def test_optimize_preserves_partial_group_alias_and_member(self):
+        self.source.write_bytes(prefix_fixture(("Tern.Rudder", "Tern.Body", "Tern.Frame", "Other.A")))
+        write(self.names, {"Tern.Static": {"nodes": ["Tern.Rudder"], "parent": "Tern"}}, replace=True)
+        def check(exe, script, args, root, log):
+            kept = ["Tern.Rudder", "Other.A"]
+            def stats(n):
+                return dict(triangles=4, objects=n, prefix_triangles={"Tern": 3, "Other": 1})
+            write(root / "roundtrip.json", dict(kept=kept, passed=True, before=stats(4), after=stats(3)))
+
+        with patch.object(job, "invoke", side_effect=check), patch.object(job, "blender_exe", return_value="stub"):
+            self.cli("--glb", self.source, "--groups", self.names, "--merge-static", "all", "--merge-by-prefix")
+        mapping = read(self.out / "audit.json")["node_map"]
+        self.assertEqual(mapping["Tern.Rudder"], "Tern.Rudder")
+        self.assertEqual(mapping["Tern.Body"], "Tern.Static_001")
+        self.assertEqual(mapping["Tern.Frame"], mapping["Tern.Body"])
+
+    def test_optimize_rejects_groups_without_prefix_merge(self):
+        with patch.object(job, "_optimize") as optimize:
+            for flags in ((), ("--merge-static", "all")):
+                with self.assertRaises(SystemExit):
+                    self.cli("--glb", self.source, "--groups", self.names, *flags)
+            optimize.assert_not_called()
+        self.assertFalse(self.out.exists())
+
+    def test_optimize_skips_when_only_pair_would_swallow_a_wing_panel(self):
+        names = ("Tern.Body", "Tern.WingL.Hinge", "Tern.WingL.Panel", "Tern.Tail")
+        self.source.write_bytes(prefix_fixture(names))
+        write(self.names, {"Tern": ["Tern.Body"], "Tern.WingL": dict(
+            nodes=["Tern.WingL.Hinge"], kind="hinge", parent="Tern", axis="x")}, replace=True)
+        with patch.object(job, "invoke") as blender, patch.object(job, "blender_exe"), \
+                redirect_stdout(io.StringIO()) as output:
+            self.cli("--glb", self.source, "--merge-static", "all", "--merge-by-prefix", "--groups", self.names)
+        self.assertIn('"status": "skipped"', output.getvalue())
+        blender.assert_not_called()
+        self.assertFalse(self.out.exists())
+
+    def test_unassigned_trunnion_does_not_turn_explicit_parent_into_tilt(self):
+        names = ("Base.Seat", "Lens.Core", "Lens.Trunnion", "Lens.Hub")
+        self.source.write_bytes(prefix_fixture(names))
+        write(self.names, {"Base": dict(nodes=["Base.Seat"], kind="pan", parent="Lens"),
+                           "Lens": ["Lens.Core"]}, replace=True)
+
+        def verify(exe, script, args, stage, log):
+            totals = dict(triangles=4, prefix_triangles={"Base": 1, "Lens": 3})
+            write(stage / "roundtrip.json", dict(kept=list(names[:2]), passed=True,
+                  before=dict(objects=4, **totals), after=dict(objects=3, **totals)))
+
+        with patch.object(job, "invoke", verify), patch.object(job, "blender_exe", return_value="stub"):
+            self.cli("--glb", self.source, "--groups", self.names, "--merge-static", "all", "--merge-by-prefix")
+        audit = read(self.out / "audit.json")
+        self.assertEqual(audit["kept"], list(names[:2]))
+        self.assertEqual(audit["node_map"]["Lens.Trunnion"], "Lens.Static")
+        self.assertTrue(audit["checks"]["group_membership_equal"])
+
+    def test_prefix_option_requires_merge_and_skips_without_pairs(self):
+        with patch.object(job, "_optimize") as optimize, patch.object(job, "invoke") as blender:
+            with self.assertRaises(SystemExit):
+                self.cli("--glb", self.source, "--merge-by-prefix")
+            optimize.assert_not_called()
+            with redirect_stdout(io.StringIO()) as output:
+                self.cli("--glb", self.source, "--merge-static", "all", "--merge-by-prefix")
+            self.assertIn('"status": "skipped"', output.getvalue())
+            blender.assert_not_called()
+            self.assertFalse(self.out.exists())
+
+    def test_prefix_publication_requires_matching_blender_counts(self):
+        self.source.write_bytes(prefix_fixture())
+        counts = {"Island": 2, "Drift": 2}
+
+        def verify(exe, script, args, stage, log):
+            self.assertIn("--by-prefix", args)
+            write(stage / "roundtrip.json", dict(passed=True, kept=[],
+                  before=dict(objects=4, triangles=4, prefix_triangles=counts),
+                  after=dict(objects=2, triangles=4, prefix_triangles=reimported)))
+
+        with patch.object(job, "blender_exe", return_value="stub"), patch.object(job, "invoke", verify):
+            for reimported in (None, {"Island": 1, "Drift": 3}):
+                with self.assertRaises(SystemExit):
+                    self.cli("--glb", self.source, "--merge-static", "all", "--merge-by-prefix")
+                self.assertFalse(self.out.exists())
+            reimported = counts
+            self.cli("--glb", self.source, "--merge-static", "all", "--merge-by-prefix")
+        audit = read(self.out / "audit.json")
+        self.assertTrue(audit["passed"])
+        self.assertEqual(audit["node_map"]["Island.Sand"], "Island.Static")
+        self.assertEqual(audit["roundtrip"]["after"]["prefix_triangles"], counts)
 
     def test_already_within_never_uses_unverified_file_in_output(self):
         (self.root / "review").mkdir()

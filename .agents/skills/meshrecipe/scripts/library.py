@@ -4,12 +4,11 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 import re
-from tempfile import mkdtemp
 import sys
 
 from quality_gate import selection
-from records import (data_home, SCRIPTS, STAGES, checked_spec, delivery_sources, read, write, verify,
-                     digest, copy, atomic_text)
+from records import (data_home, SCRIPTS, STAGES, checked_spec, staged_output, read, write, verify,
+                     verify_anchors, digest, copy, atomic_text)
 
 ROOT = data_home() / "library"
 ID = re.compile(r"[a-z0-9가-힣][a-z0-9가-힣-]{0,63}-v[0-9]{3,}")
@@ -29,6 +28,13 @@ def item_dir(root, item_id):
     return folder
 
 
+def _verify_files(folder, hashes):
+    verify(folder, hashes)
+    if "anchors.json" in hashes:
+        pair = folder / "anchor-pair.json" if "anchor-pair.json" in hashes else None
+        verify_anchors(pair, folder / "model.glb", folder / "anchors.json")
+
+
 def read_entry(root, item_id, *, check=True):
     folder = item_dir(root, item_id)
     m = read(folder / "manifest.json")
@@ -40,16 +46,19 @@ def read_entry(root, item_id, *, check=True):
         required.update(("refine.py", "base.blend"))
     if {"reuse/model.blend", "reuse/parts.json"} & m["hashes"].keys():
         required.update(("reuse/model.blend", "reuse/parts.json"))
-    if not required.issubset(m["hashes"]):
-        raise ValueError(f"필수 파일 해시가 빠졌습니다  {item_id}")
+    if "anchor-pair.json" in m["hashes"]:
+        required.add("anchors.json")
+    if missing := required.difference(m["hashes"]):
+        raise ValueError(f"필수 파일 해시가 빠졌습니다  {item_id}  {', '.join(sorted(missing))}")
     if check:
-        if "anchors.json" not in m["hashes"] and (folder / "anchors.json").exists():
-            raise ValueError(f"등록 시 검증하지 않은 anchors.json이 있습니다  {item_id}")
+        for name in ("anchors.json", "anchor-pair.json"):
+            if name not in m["hashes"] and (folder / name).exists():
+                raise ValueError(f"등록 시 검증하지 않은 {name}이 있습니다  {item_id}")
         if (folder / "parts").exists() or (folder / "recipe.lock.json").exists():
             import assembly
             if not assembly.snapshot(folder).keys() <= m["hashes"].keys():
                 raise ValueError("조립한 부품의 해시가 누락됐습니다.")
-        verify(folder, m["hashes"])
+        _verify_files(folder, m["hashes"])
         check_lineage(root, m)
     return m
 
@@ -137,7 +146,8 @@ def register(root, job, *, family=None, title=None, tags=None, description=None,
     spec = checked_spec(job)
     root = (root or job_library(spec)).resolve()
     final = job / "final"
-    stage, valid, _ = selection(job, legacy_stage=stage)
+    hashes = {}
+    stage, valid, _ = selection(job, legacy_stage=stage, delivery_hashes=hashes)
     base = valid["base"][0]
     picked, label, audit = valid[stage]
     family = slug(family or spec.get("family") or job.name)
@@ -145,11 +155,8 @@ def register(root, job, *, family=None, title=None, tags=None, description=None,
     tags = list(dict.fromkeys(tags or spec.get("tags", [])))
     description = description or spec.get("description") or spec["reason"]
     reuse = spec.get("reuse") or {}
-    files = {name: final / name for name in delivery_sources(picked)}
+    files = {name: final / name for name in hashes}
     files["report.md"] = final / "report.md"
-    for name in ("compare.html", "selection.json", "silhouette.json"):
-        if (final / name).is_file():
-            files[name] = final / name
     files.update({"base.py": base / "base.py", "base-handoff.md": base / "handoff.md"})
     if stage != "base":
         files.update({"refine.py": picked / "refine.py", "refine-handoff.md": picked / "handoff.md",
@@ -160,7 +167,7 @@ def register(root, job, *, family=None, title=None, tags=None, description=None,
             files[name] = base / name
     import assembly
     files.update({key: base / key for key in assembly.snapshot(base)})
-    hashes = {k: digest(p) for k, p in files.items()}
+    hashes.update({k: digest(p) for k, p in files.items() if k not in hashes})
     versions = [m for m in entries(root) if m["family"] == family]
     for m in versions:
         if (m["hashes"] == hashes and m["title"] == title and m["tags"] == tags
@@ -173,12 +180,6 @@ def register(root, job, *, family=None, title=None, tags=None, description=None,
     check_lineage(root, dict(id=item_id, family=family, version=version,
                              parent=reuse.get("id"), reuse=reuse))
     dst = item_dir(root, item_id)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    pending = Path(mkdtemp(prefix=".pending-", dir=dst.parent)).resolve()
-    if pending.parent != dst.parent or dst.exists():
-        raise FileExistsError(dst)
-    for key, source in files.items():
-        copy(source, pending / key)
     mesh = audit["source"]
     manifest = dict(id=item_id, family=family, version=version, title=title, tags=tags,
                     description=description, route=spec["route"], stage=stage, label=label,
@@ -186,9 +187,11 @@ def register(root, job, *, family=None, title=None, tags=None, description=None,
                     source_job=str(job), reference_hashes=spec["references"], blender=audit.get("blender"),
                     objects=mesh["objects"], triangles=mesh["triangles"], warnings=audit["warnings"],
                     parts=[r["name"] for r in mesh["meshes"]], hashes=hashes)
-    verify(pending, hashes)
-    write(pending / "manifest.json", manifest)
-    pending.rename(dst)
+    with staged_output(dst, ".pending-") as pending:
+        for key, source in files.items():
+            copy(source, pending / key)
+        _verify_files(pending, hashes)
+        write(pending / "manifest.json", manifest)
     index(root)
     return item_id
 

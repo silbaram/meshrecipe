@@ -20,6 +20,12 @@ from test_mesh_batch import encode, fixture
 
 
 class GroupInspectTest(unittest.TestCase):
+    def test_axis_scale_does_not_change_direction(self):
+        def axis(n):
+            return {"Arm": {"nodes": ["Arm.Tip"], "axis": [n, n, n]}}
+        self.assertEqual(group_inspect.group_changes(axis(1), axis(3))["manual_pivots"], {})
+        self.assertIn("axis", group_inspect.group_changes(axis(1), axis(-3))["manual_pivots"]["Arm"])
+
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.src = self.root / "source.glb"
@@ -47,6 +53,234 @@ class GroupInspectTest(unittest.TestCase):
             self.assertEqual(second[key], wings[key])
         for parent in ("Tern", "Luna"):
             self.assertEqual(second[parent]["nodes"], [parent + ".Body"])
+
+    def test_prefix_refresh_adds_eleventh_member_without_changing_manual_pivots(self):
+        doc, data = fixture()
+        plant = ["Parasol.Stem", *(f"Parasol.Leaf.{i:03d}" for i in range(1, 11))]
+        names = ["Tern.Body", "Tern.WingL", *plant]
+        doc["nodes"] = [dict(name=name, mesh=i % 4, translation=[0, 0, i]) for i, name in enumerate(names)]
+        doc["scenes"][0]["nodes"] = list(range(len(names)))
+        self.src.write_bytes(encode(doc, data))
+        wing = dict(nodes=["Tern.WingL"], kind="hinge", parent="Tern", center=[1, 2, -3], axis="-x")
+        stem = dict(nodes=plant[:-1], kind="generic", center=[3, 4, 5], axis="z")
+        write(self.config, {"Parasol": stem, "Tern": ["Tern.Body"], "Tern.WingL": wing})
+        original = digest(self.config)
+        result = self.cli("inspect", "--glb", self.src, "--groups", self.config,
+                          "--group-by-prefix", "--out", self.out)
+        self.assertEqual(result["changed_groups"], dict(membership=1, manual_pivots=0))
+        report = read(Path(result["inspect"]))
+        self.assertEqual(report["group_changes"], dict(
+            membership={"Parasol": dict(before=10, after=11, added=[plant[-1]], removed=[])}, manual_pivots={}))
+        self.assertEqual(report["groups"]["Parasol"]["triangles"], 11)
+        self.assertEqual(report["groups"]["Parasol"]["pivot"], stem["center"])
+        self.assertEqual(report["group_draft"]["Parasol"], dict(stem, nodes=plant))
+        self.assertEqual(read(Path(result["groups"]))["Tern.WingL"], wing)
+        self.assertEqual(digest(self.config), original)
+
+    def test_previous_groups_compare_old_names_and_pivots_independently(self):
+        self.src.write_bytes(encode(*fixture()))
+        old = self.root / "old.json"
+        write(old, {"Boat": ["Deck", "Retired"], "Platform": ["Trim"],
+                    "Arm": dict(nodes=["Wheel"], center=[1, 2, 3], axis="-z", parent="Boat"),
+                    "Lens": dict(nodes=["Glass"], axis=[0, 0, -2])})
+        write(self.config, {"Boat": ["Deck"], "Platform": ["Trim"],
+                            "Arm": dict(nodes=["Wheel"], center=[2, 2, 3], axis="y", parent="Platform"),
+                            "Lens": dict(nodes=["Glass"], axis="-z")})
+        result = self.cli("inspect", "--glb", self.src, "--previous-groups", old,
+                          "--groups", self.config, "--out", self.out)
+        self.assertEqual(result["changed_groups"], dict(membership=1, manual_pivots=1))
+        report = read(Path(result["inspect"]))
+        self.assertEqual(report["group_changes"]["membership"], {
+            "Boat": dict(before=2, after=1, added=[], removed=["Retired"])})
+        self.assertEqual(report["group_changes"]["manual_pivots"], {"Arm": {
+            "center": dict(before=[1, 2, 3], after=[2, 2, 3]),
+            "axis": dict(before=[0, 0, -1], after=[0, 1, 0]),
+            "parent": dict(before="Boat", after="Platform")}})
+        self.assertEqual(report["groups"]["Arm"]["parent"], "Platform")
+        self.assertNotIn("group_draft", report)
+
+    def test_previous_partial_draft_can_lose_an_implicit_parent(self):
+        doc, data = fixture()
+        for node in doc["nodes"]:
+            node["name"] = "Luna." + node["name"]
+        self.src.write_bytes(encode(doc, data))
+        write(self.config, {"Left wing": dict(nodes=["Tern.WingL"], parent="Tern", kind="hinge")})
+        report = self.cli("inspect", "--glb", self.src, "--previous-groups", self.config, "--group-by-prefix")
+        self.assertEqual(set(report["groups"]), {"Luna"})
+        changes = report["group_changes"]
+        self.assertEqual(changes["membership"]["Left wing"]["removed"], ["Tern.WingL"])
+        self.assertEqual(changes["manual_pivots"]["Left wing"]["parent"], dict(before="Tern", after=None))
+
+    def test_previous_parent_can_be_explicit_or_inferred_from_a_dotted_group_name(self):
+        for previous in (
+            {"Boat.Wing": dict(nodes=["Wheel"], parent="Boat")},
+            {"Boat": ["BOAT.Trim"], "Boat.Wing": dict(nodes=["Boat.Wing"], parent="Boat")},
+        ):
+            with self.subTest(previous=previous):
+                changes = group_inspect.group_changes(previous, {})
+                self.assertEqual(changes["manual_pivots"]["Boat.Wing"]["parent"]["before"], "Boat")
+
+    def test_dotted_alias_case_collision_requires_an_explicit_parent_in_both_drafts(self):
+        doc, data = fixture()
+        for node, name in zip(doc["nodes"], ("Boat.Wing", "Boat.Deck", "Boat.Trim", "Boat.Glass")):
+            node["name"] = name
+        self.src.write_bytes(encode(doc, data))
+        wing = {"BOAT.Wing": dict(nodes=["Boat.Wing"], parent="Boat")}
+        explicit = {**wing, "Boat": ["Boat.Deck"]}
+        with self.assertRaisesRegex(ValueError, "상위 그룹"):
+            group_inspect.inspect(self.src, wing, True)
+        with self.assertRaisesRegex(ValueError, "상위 그룹"):
+            group_inspect.inspect(self.src, explicit, previous=wing)
+        report = group_inspect.inspect(self.src, explicit, True)
+        self.assertEqual(report["group_draft"], explicit)
+        self.assertEqual(report["issues"], [
+            dict(node=name, reason="prefix_collision", prefixes=["BOAT", "Boat"])
+            for name in ("Boat.Trim", "Boat.Glass")])
+        self.assertEqual(group_inspect.group_changes(explicit, report["group_draft"]),
+                         dict(membership={}, manual_pivots={}))
+
+    def test_collision_diagnostics_share_one_sorted_list_per_prefix(self):
+        names = ["Sea.Rock", "SEA.Land", "sea.Reef", "Boat.Dock", "BOAT.Bow"]
+        draft, issues = group_inspect.prefix_draft(names, {})
+        self.assertFalse(draft)
+        self.assertEqual([issue["node"] for issue in issues], names)
+        self.assertEqual(issues[0]["prefixes"], ["SEA", "Sea", "sea"])
+        self.assertEqual(issues[3]["prefixes"], ["BOAT", "Boat"])
+        self.assertEqual(len({id(issue["prefixes"]) for issue in issues}), 2)
+
+    def test_previous_parents_use_only_old_groups_and_include_automatic_tilt_links(self):
+        self.src.write_bytes(encode(*fixture()))
+        write(self.config, {"New": ["Deck"]})
+        old = self.root / "old.json"
+        for i, previous in enumerate((
+            {"Arm": dict(nodes=["Wheel"], parent="New")},
+            {"Arm": dict(nodes=[" .Wing"], parent=" ")},
+            {"Arm": dict(nodes=["Boat..Wing"], parent="Boat")},
+            {"Arm": dict(nodes=["Boat.Wing"], parent="Boat"), "Fin": ["BOAT.Trim"]},
+            {"Arm": dict(nodes=["Boat.Wing"], parent="Boat"), "BOAT": ["Trim"]},
+            {"Arm": dict(nodes=["Boat.Wing"], parent="Boat"), "Fin": ["Boat"]},
+            {"Base": dict(nodes=["Deck"], kind="pan", parent="Lens"), "Lens": dict(nodes=["Wheel"], kind="tilt")},
+            {"Base": dict(nodes=["Rotary.Seat"], parent="Lens"), "Lens": ["Arm.Trunnion"]},
+        )):
+            with self.subTest(previous=previous):
+                out = self.root / f"invalid-{i}"
+                write(old, previous, replace=True)
+                with self.assertRaises(SystemExit):
+                    self.cli("inspect", "--glb", self.src, "--groups", self.config,
+                             "--previous-groups", old, "--out", out)
+                self.assertFalse(out.exists())
+
+    def test_explicit_copy_of_applied_baseline_uses_the_expanded_hierarchy(self):
+        for names, groups in (
+            (["Boat.Deck", "Wheel", "Trim", "Glass"], {"Arm": dict(nodes=["Wheel"], parent="Boat")}),
+            # Adding Aux.Rotary.Seat makes Aux a second pan and removes the implicit tilt link.
+            (["Base.Seat", "Lens.Trunnion", "Aux.Hub", "Aux.Rotary.Seat"],
+             {"Base": dict(nodes=["Base.Seat"], kind="pan", parent="Lens"),
+              "Lens": ["Lens.Trunnion"], "Aux": ["Aux.Hub"]}),
+        ):
+            with self.subTest(groups=groups):
+                doc, data = fixture()
+                for node, name in zip(doc["nodes"], names):
+                    node["name"] = name
+                self.src.write_bytes(encode(doc, data))
+                write(self.config, groups, replace=True)
+                args = ["inspect", "--glb", self.src, "--groups", self.config, "--group-by-prefix"]
+                expected = self.cli(*args)
+                self.assertEqual(self.cli(*args, "--previous-groups", self.config), expected)
+
+    def test_applied_partial_draft_requires_the_parent_in_the_current_model(self):
+        doc, data = fixture()
+        doc["nodes"][0]["name"] = "Boat.Deck"
+        self.src.write_bytes(encode(doc, data))
+        wing = {"Arm": dict(nodes=["Wheel"], parent="Boat")}
+        report = group_inspect.inspect(self.src, wing, True)
+        self.assertEqual(report["groups"]["Arm"]["parent"], "Boat")
+        self.assertEqual(report["group_changes"]["manual_pivots"], {})
+        doc["nodes"][0]["name"] = "Ship.Deck"
+        self.src.write_bytes(encode(doc, data))
+        with self.assertRaises(ValueError):
+            group_inspect.inspect(self.src, wing, True)
+
+    def test_comparison_only_file_does_not_apply_overrides_even_if_inferred_center_matches(self):
+        doc, data = fixture()
+        for node in doc["nodes"]:
+            node["name"] = "Boat." + node["name"]
+        self.src.write_bytes(encode(doc, data))
+        center = [1.5, .5, .5]
+        write(self.config, {"Boat": dict(nodes=[n["name"] for n in reversed(doc["nodes"])], center=center)})
+        result = self.cli("inspect", "--glb", self.src, "--previous-groups", self.config, "--group-by-prefix")
+        self.assertEqual(result["groups"]["Boat"]["pivot"], center)
+        self.assertNotIn("center", result["group_draft"]["Boat"])
+        self.assertEqual(result["group_changes"], dict(membership={}, manual_pivots={
+            "Boat": dict(center=dict(before=center, after=None))}))
+
+    def test_no_prefix_always_includes_empty_issues_in_stdout_and_saved_report(self):
+        self.src.write_bytes(encode(*fixture()))
+        write(self.config, {"Boat": ["Deck"]})
+        for i, options in enumerate(([], ["--groups", self.config])):
+            args = ["inspect", "--glb", self.src, *options]
+            printed = self.cli(*args, "--compact")
+            summary = self.cli(*args, "--out", self.root / f"report-{i}")
+            saved = read(Path(summary["inspect"]))
+            self.assertEqual(printed, saved)
+            self.assertEqual(summary["issues"], [])
+            self.assertEqual(saved["issues"], [])
+            for field in ("group_draft", "group_changes", "node_bounds"):
+                self.assertNotIn(field, saved)
+            self.assertNotIn("groups", summary)
+
+    def test_node_bounds_match_individual_inspections_of_translated_shared_meshes(self):
+        doc, data = fixture()
+        names = [f"Island.Panel.{i:03d}" for i in range(51)]
+        doc["nodes"] = [dict(name=name, mesh=i % 4, translation=[-i / 8, i, -i / 4])
+                        for i, name in enumerate(names)]
+        doc["scenes"][0]["nodes"] = list(range(len(names)))
+        self.src.write_bytes(encode(doc, data))
+        original = digest(self.src)
+        args = ["inspect", "--glb", self.src, "--group-by-prefix"]
+        baseline = self.cli(*args)
+        result = self.cli(*args, "--node-bounds", "--out", self.out)
+        report = read(Path(result["inspect"]))
+        boxes = report.pop("node_bounds")
+        self.assertEqual(report, baseline)
+        self.assertEqual(list(boxes), names)
+        self.assertEqual(report["groups"]["Island"]["triangles"], 51)
+        self.assertEqual(boxes[names[8]], dict(min=[-1, 8, -2], max=[-1, 9, -1],
+                                              center=[-1, 8.5, -1.5], size=[0, 1, 1]))
+        for name in names[:46:2]:
+            single = group_inspect.inspect(self.src, {"Single": [name]})
+            self.assertEqual(boxes[name], single["groups"]["Single"]["bounds"])
+        self.assertEqual(digest(self.src), original)
+
+    def test_invalid_comparison_inputs_and_job_flags_never_publish(self):
+        self.src.write_bytes(encode(*fixture()))
+        write(self.config, {"Boat": ["Deck"]})
+        old = self.root / "old.json"
+        args = ["inspect", "--glb", self.src, "--previous-groups", old]
+        write(old, {"Boat": ["Deck"]})
+        with self.assertRaises(SystemExit):
+            self.cli(*args, "--out", self.out)
+        invalid = [dict(center=[1, 2]), dict(axis=[0, 0, 0]), dict(parent=5), dict(parent="Boat"),
+                   dict(nodes=[]), dict(nodes=["Deck", "Deck"]), dict(nodes=[" "]), dict(kind="unknown")]
+        cases = [{"Boat": {"nodes": ["Deck"], **hints}} for hints in invalid]
+        cases.append({"Boat": ["Deck"], "Other": ["Deck"]})
+        cases.append({"Boat": dict(nodes=["Deck"], parent="Other"),
+                      "Other": dict(nodes=["Wheel"], parent="Boat")})
+        for i, previous in enumerate(cases):
+            target = self.root / f"bad-{i}"
+            write(old, previous, replace=True)
+            with self.subTest(previous=previous):
+                with self.assertRaises(SystemExit):
+                    self.cli(*args, "--groups", self.config, "--out", target)
+                self.assertFalse(target.exists())
+        old.write_text('{"Boat":["Deck"],"Boat":["Wheel"]}', encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            self.cli(*args, "--groups", self.config, "--out", self.out)
+        with patch.object(job, "checked_spec", side_effect=AssertionError):
+            for flags in (["--node-bounds"], ["--previous-groups", old]):
+                with self.assertRaises(SystemExit):
+                    self.cli("inspect", "--job", self.root, *flags)
+        self.assertFalse(self.out.exists())
 
     def test_prefix_quarantines_ambiguous_names(self):
         names = ["Body", ".Leaf", "A.", "A..Leaf", "Sea.X", "SEA.Y", "A.WingL.Tip", "B.Leaf",

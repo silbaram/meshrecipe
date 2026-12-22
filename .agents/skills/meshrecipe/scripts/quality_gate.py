@@ -168,13 +168,21 @@ def decide(args, valid, evidence_data):
     return reviewer, warnings
 
 
-def selection(job, *, legacy_stage=None):
+def comparison_root(stage, valid):
+    """A base verdict still shows its latest valid refinement for comparison."""
+    if stage != "base":
+        return valid[stage][0]
+    return next((valid[s][0] for s in ("retry", "refined") if s in valid), None)
+
+
+def selection(job, *, legacy_stage=None, prepared=None, delivery_hashes=None):
     """Verify the reviewed revision once for both registration and optimization."""
-    final = job / "final"
+    final = prepared or job / "final"
     record = final / "selection.json"
     valid, skipped = collect(job)
     fingerprint = None
     if record.is_file():
+        record_hash = digest(record)
         choice = read(record)
         if not isinstance(choice, dict) or not isinstance(choice.get("evidence"), dict):
             raise ValueError("채택 기록 형식이 잘못되었습니다.")
@@ -184,6 +192,8 @@ def selection(job, *, legacy_stage=None):
         fingerprint = evidence(job, valid, skipped)["evidence"]
         if choice["evidence"].get("evidence") != fingerprint:
             raise ValueError("채택 이후 작업 또는 검증 기록이 변경됐습니다.")
+        if delivery_hashes is not None:
+            delivery_hashes["selection.json"] = record_hash
     elif legacy_stage and "reviewer" not in read(job / "job.json"):
         stage = legacy_stage
     else:
@@ -191,9 +201,17 @@ def selection(job, *, legacy_stage=None):
     if stage not in valid:
         raise ValueError(f"검증된 채택 단계가 없습니다  {stage}")
     files = delivery_sources(valid[stage][0])
-    if "anchors.json" not in files and (final / "anchors.json").exists():
-        raise ValueError("채택 단계에 없는 anchors.json이 최종 폴더에 있습니다.")
+    comparison = comparison_root(stage, valid)
+    for name in ("compare.html", "silhouette.json"):
+        if comparison and (comparison / name).is_file() and (record.is_file() or (final / name).exists()):
+            files[name] = comparison / name
+    for name in ("anchors.json", "anchor-pair.json", "compare.html", "silhouette.json"):
+        if name not in files and (final / name).exists():
+            raise ValueError(f"검수 기록에 없는 {name}이 최종 폴더에 있습니다.")
     for name, src in files.items():
-        if digest(final / name) != digest(src):
+        expected = digest(src)
+        if digest(final / name) != expected:
             raise ValueError(f"채택 단계와 최종 파일이 다릅니다  {name}")
+        if delivery_hashes is not None:
+            delivery_hashes[name] = expected
     return stage, valid, fingerprint

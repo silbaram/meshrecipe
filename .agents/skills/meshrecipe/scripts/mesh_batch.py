@@ -147,7 +147,49 @@ def _read(path, *, allow_instances=False):
     return doc, images, nodes, separate, stats
 
 
-def _write(stream, doc, images, nodes, keep):
+def node_triangles(nodes):
+    """Count all indexed primitives once per node, including shared meshes."""
+    return {name: sum(len(ix) // 3 for _, _, ix in rows) for name, rows in nodes.items()}
+
+
+def prefix_triangles(counts):
+    """Mirror first-dot lookups even for ambiguous names kept out of the merge."""
+    totals = defaultdict(int)
+    for name, count in counts.items():
+        prefix, dot, _ = name.partition(".")
+        if dot and prefix:
+            totals[prefix] += count
+    return dict(totals)
+
+
+def _targets(nodes, keep, owners, group_names):
+    """Map only the nodes to merge. All other names are preserved verbatim."""
+    if owners is None:
+        _check(STATIC not in nodes, f"병합용 노드 이름이 이미 있습니다. {STATIC}")
+        return {name: STATIC for name in nodes if name not in keep}
+    from group_inspect import _branch
+    # Unresolved nodes have no owner and cannot become merge candidates.
+    groups = defaultdict(list)
+    for name, owner in owners.items():
+        if name not in keep:
+            groups[owner].append(name)
+    # A .001 suffix would still fall under a protected child such as Tern.Static.Hinge.
+    reserved = {_branch(name) for name in nodes}
+    reserved.update(_branch(alias) for alias in group_names)
+    targets = {}
+    for prefix, eligible in groups.items():
+        if len(eligible) < 2:
+            continue
+        label = f"{prefix}.Static"
+        number = 0
+        while _branch(label) in reserved:
+            number += 1
+            label = f"{prefix}.Static_{number:03d}"
+        targets.update(dict.fromkeys(eligible, label))
+    return targets
+
+
+def _write(stream, doc, images, nodes, keep, targets=None):
     out = dict(doc, nodes=[], meshes=[], accessors=[], bufferViews=[])
     roots = []
     out["scenes"] = [dict(doc["scenes"][0], nodes=roots)]
@@ -198,27 +240,28 @@ def _write(stream, doc, images, nodes, keep):
 
     if images:
         out["images"] = [dict(im, bufferView=append(data)) for im, data in zip(doc["images"], images)]
-    grouped = defaultdict(list)
+    grouped = defaultdict(lambda: defaultdict(list))
     for name, rows in nodes.items():
         if name in keep:
             add_mesh(name, [[row] for row in rows])
         else:
+            target = STATIC if targets is None else targets[name]
             for row in rows:
-                grouped[row[0]].append(row)
-    if grouped:
-        _check(len({tuple(attrs) for group in grouped.values() for _, attrs, _ in group}) == 1,
+                grouped[target][row[0]].append(row)
+    for target, materials in grouped.items():
+        _check(len({tuple(attrs) for group in materials.values() for _, attrs, _ in group}) == 1,
                "고정 메시 간 UV 구성이 다릅니다.")
-        add_mesh(STATIC, grouped.values())
+        add_mesh(target, materials.values())
     out["buffers"] = [dict(byteLength=len(body))]
     stream.writelines(glb_stats.encoded_chunks(out, (body,)))
 
 
-def _corners(nodes, keep):
+def _corners(nodes, targets):
     """Hash each ordered triangle corner independently of accessor IDs and index widths."""
     hashes = defaultdict(sha256)
     for name, rows in nodes.items():
         for mat, attrs, ix in rows:
-            h = hashes[name if name in keep else STATIC, mat, tuple(attrs)]
+            h = hashes[targets.get(name, name), mat, tuple(attrs)]
             layout = [(data, ATTR[key][1]) for key, data in attrs.items()]
             for i in ix:
                 for data, width in layout:
@@ -231,31 +274,49 @@ def _metadata(doc):
             [{k: v for k, v in im.items() if k != "bufferView"} for im in doc.get("images", [])])
 
 
-def merge(source: Path, dest: Path, keep: set[str]) -> dict:
+def merge(source: Path, dest: Path, keep: set[str], *, by_prefix=False, groups=None) -> dict:
     """Write a new GLB. Re-open and compare it to the original before returning."""
     created = False
     try:
         doc, images, nodes, separate, before = _read(source)
         missing = keep - nodes.keys()
         _check(not missing, f"보존할 노드를 찾을 수 없습니다. {sorted(missing)}")
-        keep = keep | separate
-        merged = [name for name in nodes if name not in keep]
-        _check(STATIC not in nodes, f"병합용 노드 이름이 이미 있습니다. {STATIC}")
-        if len(merged) < 2:
-            raise NoStaticPair("병합할 고정 메시가 두 개 미만입니다.")
+        owners = None
+        if by_prefix:
+            from group_inspect import merge_membership
+            owners, protected = merge_membership(nodes, groups or {})
+            keep = keep | protected
+        targets = _targets(nodes, keep | separate, owners, groups or ())
+        if len(targets) < 2:
+            raise NoStaticPair("같은 접두사로 병합할 고정 메시가 없습니다." if by_prefix else
+                               "병합할 고정 메시가 두 개 미만입니다.")
+        keep = nodes.keys() - targets.keys()
         with dest.open("xb") as stream:
             created = True
-            _write(stream, doc, images, nodes, keep)
+            _write(stream, doc, images, nodes, keep, targets)
         out, blobs, result, _, after = _read(dest)
-        _check(result.keys() == keep | {STATIC} and all(len(result[k]) == len(nodes[k]) for k in keep),
+        _check(result.keys() == keep | set(targets.values()) and all(len(result[k]) == len(nodes[k]) for k in keep),
                "보존 노드 검증 실패")
         _check(all(before[k] == after[k] for k in ("vertices", "triangles", "materials", "images"))
-               and _corners(nodes, keep) == _corners(result, keep), "재질별 삼각형, 법선 또는 UV 검증 실패")
+               and _corners(nodes, targets) == _corners(result, {}), "재질별 삼각형, 법선 또는 UV 검증 실패")
         _check(_metadata(doc) == _metadata(out) and images == blobs, "재질 또는 내장 이미지 검증 실패")
-        return dict(before=before, after=after, kept=[n for n in nodes if n in keep], merged=merged,
-                    checks=dict(ordered_corners_equal=True, corners_compared=3 * after["triangles"],
-                                winding_equal=True, materials_equal=True, image_bytes_equal=True,
-                                kept_nodes_equal=True))
+        checks = dict(ordered_corners_equal=True, corners_compared=3 * after["triangles"],
+                      winding_equal=True, materials_equal=True, image_bytes_equal=True, kept_nodes_equal=True)
+        audit = dict(before=before, after=after, kept=[n for n in nodes if n in keep],
+                     merged=[n for n in nodes if n in targets], checks=checks)
+        if by_prefix:
+            audit["node_map"] = {n: targets.get(n, n) for n in nodes}
+            output_owners, _ = merge_membership(result, groups or {})
+            for name, target in audit["node_map"].items():
+                _check(owners.get(name) == output_owners.get(target)
+                       and (name == target or name in owners and name not in protected),
+                       f"병합 후 그룹 소속 변경  {name} → {target}")
+            checks["group_membership_equal"] = True
+            for stats, rows in ((before, nodes), (after, result)):
+                stats["prefix_triangles"] = prefix_triangles(node_triangles(rows))
+            _check(before["prefix_triangles"] == after["prefix_triangles"], "접두사별 삼각형 수 불일치")
+            checks["prefix_triangles_equal"] = True
+        return audit
     except BaseException as exc:
         if created:
             dest.unlink(missing_ok=True)

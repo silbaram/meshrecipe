@@ -93,4 +93,4 @@ Codex에서 프로젝트를 열고 `job.py doctor`를 실행해 달라고 요청
 
 MeshRecipe를 사용했다는 이유만으로 제작한 3D 모델에 두 코드 라이선스가 자동 적용되지는 않습니다. 공유 전에는 복사한 스크립트, 재사용 부품, 외부 자료의 조건을 확인하세요. [라이선스와 재배포 안내](.agents/skills/meshrecipe/LICENSING.md#한국어)를 참고하세요.
 
-[전체 문서](docs/index.md) · [스킬 작동 방식](.agents/skills/meshrecipe/SKILL.md) · [테스트 실행](docs/testing.md) · [v1.1 변경 사항](docs/roadmap.md#6-meshrecipe-v11)
+[전체 문서](docs/index.md) · [스킬 작동 방식](.agents/skills/meshrecipe/SKILL.md) · [테스트 실행](docs/testing.md) · [v1.2 변경 사항](docs/roadmap.md#7-meshrecipe-v12)

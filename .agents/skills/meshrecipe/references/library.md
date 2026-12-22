@@ -49,4 +49,6 @@ python -B "$s\library.py" register --job $job
 python -B "$s\library.py" index
 ```
 
+기준점이 있는 항목은 등록할 때와 `show`, `verify` 실행 시 `anchors.json`의 좌표 형식을 검사하고 `glb_sha256`을 `model.glb`의 해시와 대조한다. [`anchor-pair.json`](attachments.md)이 있으면 두 파일의 배포 버전도 확인한다. 배포 버전이 없는 이전 항목도 계속 읽을 수 있지만, 같은 GLB를 쓰는 두 좌표 파일 중 어느 쪽을 배포했는지는 GLB 해시만으로 구분할 수 없다.
+
 채택 기록이 있는 작업은 검수 당시의 작업 명세·분석·단계별 검증값과 일치해야 등록할 수 있다. 채택 기록이 없던 구형 작업을 이관할 때만 원화와 `result.json`이 보존된 작업에 `register --job $job --stage refined --family 이름 --title 제목 --tag 검색어`를 사용한다. 실제 채택한 단계의 해시와 일치해야 한다. 검증 정보가 없는 외부 스크립트는 검색 결과에 자동 포함하지 않는다.

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe/scripts"))
 import budget
-from records import read, write
+from records import digest, read, write
 from test_budget import audit
 
 
@@ -43,6 +43,8 @@ class ReductionRetryTest(unittest.TestCase):
         review.mkdir()
         for path in (work / "model.blend", review / "model.glb"):
             path.write_bytes(str(goal).encode())
+        write(review / "audit.json", dict(blend_sha256=digest(work / "model.blend"),
+                                          glb_sha256=digest(review / "model.glb")))
         stats = dict(bytes=5000, vertices=500, primitives=4)
         metrics.update(after_triangles=goal, before_glb=stats, after_glb=stats)
         if goal != self.accept:
@@ -76,6 +78,17 @@ class ReductionRetryTest(unittest.TestCase):
         for name in ("model.blend", "model.glb"):
             self.assertFalse((self.out / name).exists())
         self.assertEqual((self.picked / "model.blend").read_bytes(), b"original")
+
+    def test_substituted_candidate_cannot_be_published_after_comparison(self):
+        self.accept = 441
+        for i, file in enumerate(("trial/model.blend", "review/model.glb", "review/audit.json")):
+            self.out = self.job / "optimized" / f"changed-{i}"
+            with self.subTest(file=file), patch.object(budget.subprocess, "run") as compare:
+                compare.side_effect = lambda *a, **kw: (self.out / file).write_bytes(b"other model")
+                with self.assertRaisesRegex(ValueError, "검수|해시"):
+                    self.optimize()
+                for name in ("result.json", "model.blend", "model.glb"):
+                    self.assertFalse((self.out / name).exists())
 
     def test_retry_excludes_the_rejected_bevel_and_can_take_a_softer_cut(self):
         self.accept = 492

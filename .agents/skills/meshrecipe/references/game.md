@@ -17,6 +17,28 @@ python -B scripts/job.py game --glb model.glb --merge-static moving.json --fbx -
 - 단일 장면의 이름이 서로 다른 독립 루트 메시, 변환을 적용한 삼각형, 법선, 최대 두 UV, 내장 PNG·JPEG를 지원한다. 리그·계층·모프·애니메이션·이미 인스턴스화된 메시·외부 파일은 지원하지 않는다. 단순한 모델은 `--ratios 1`로 공유와 내보내기만 실행할 수 있다.
 - 기본 설정은 `--ratios 1 .5 .225 .09 --pixels 480 210 80 0`이다. 단계는 1~4개다. 비율은 원본에 적용할 첫 시도이며 실제 삼각형 수는 부품별 안전 검사에 따라 달라진다. 픽셀 기준은 화면에 투영한 모델 경계구의 지름 하한이다. 단계별 값은 감소하고 마지막은 0이어야 한다. 기본 전환 여유 폭은 양쪽 10%이므로 인접 기준을 충분히 띄운다.
 
+### 게임에서 접두사로 부품을 찾을 때
+
+게임 로더가 `Island.*`와 `Drift.*`를 구별한다면, 병합하는 단계마다 `--merge-static`과 `--merge-by-prefix`를 함께 쓴다. 아래 예시는 모두 고정된 모델에 해당한다. 가동부가 있으면 `all` 대신 분리할 노드 목록을 지정한다.
+
+```powershell
+python -B scripts/job.py game --glb model.glb --merge-static all --merge-by-prefix --out game-prefixed
+```
+
+이미 [접두사별 병합](budget.md)을 마친 GLB의 이름을 그대로 쓰려면 두 병합 옵션을 모두 생략한다. `game --merge-static all`만 지정하면 서로 다른 접두사도 다시 하나로 합쳐질 수 있다.
+
+`--merge-by-prefix`를 쓰면 각 LOD에서 가동부와 소속이 모호한 부품을 분리해 두고 병합 전후의 그룹 소속을 대조한다. `--groups`로 지정한 날개와 이름이 겹치는 새 패널은 직접 배정할 때까지 독립된 노드로 남는다.
+
+접두사별 병합을 선택하면 `manifest.json`의 각 단계에 `prefix_triangles`가 기록된다. 해당 단계의 감축 후 병합 직전 수치를 최종 GLB의 Blender 재입력 결과(`LOD*/glb.json`)와 대조하고, 불일치하면 출력을 중단한다. 첫 마침표 앞의 이름이 없는 노드는 이 집계에서 제외한다. 가동부 기준 `group_triangles`는 별도 집계다. `LOD*/batch.json`에는 원본 이름 대응표 또는 병합을 생략한 이유가 남는다.
+
+### LOD 검사에서 중단됐을 때
+
+접두사별 병합을 선택했다면 실패 기록의 `last_passed.prefix_triangles`에서도 마지막 통과 단계의 접두사별 삼각형 수를 확인할 수 있다. `group_triangles`와 `body_triangles`는 같은 메시를 가동부 기준으로 나눈 값이므로 접두사 합계에 더하지 않는다.
+
+한 단계에서 감축이나 윤곽 검사를 다섯 번 시도해도 통과하지 못하면 패키지를 내보내지 않는다. `--out game`이면 옆에 `game.lod-failure.json`만 남긴다. 재시도하면 `-2`, `-3`을 붙여 이전 기록을 보존한다. 입력 오류나 Blender 실행 실패가 있거나 진단 저장 시 원본 GLB가 달라졌다면 이 파일을 만들지 않는다.
+
+`attempts`에서 요청 비율(`requested_ratio`), 실제 시도값(`setting`), 원본 대비 삼각형 비율(`actual_ratio`), 네 방향 `iou`와 `minimum_iou`를 비교한다. `below_minimum`이 비었는데도 실패했다면 직전 단계보다 삼각형이 줄었는지 확인한다. `last_passed`는 마지막 통과 단계의 그룹별 삼각형과 미배정 합계를 담는다. 그룹이 없으면 전체가 `body_triangles`다. 윤곽이 무너진다면 `--ratios 1 .90 .80 .70 --pixels 480 210 80 0`처럼 감축 폭을 줄여 본다.
+
 ## 게임 기능을 함께 검사하는 경우
 
 ```powershell

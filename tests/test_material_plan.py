@@ -60,9 +60,37 @@ class MaterialPlanTest(unittest.TestCase):
         self.assertEqual(items[0]["parts"], ["shell", "bolt"])
         self.assertEqual(items[0]["color"], "#4C6A79")
         self.assertEqual(items[0]["count"], 2)
+        self.assertFalse(items[0]["parts_truncated"])
         self.assertEqual(items[0]["file"], "01-base_color.png")
         with self.assertRaises(FileExistsError):
             self.make()
+
+    def test_all_parts_expands_the_blend_inventory_without_changing_the_order(self):
+        parser = argparse.ArgumentParser()
+        plan.arguments(parser.add_subparsers())
+        self.args.blend.write_bytes(b"fixture")
+        names = [f"Group{g}.Panel{n}" for g in range(7) for n in range(3)]
+        counts = {name: {"Gold": 3 - i % 3} for i, name in enumerate(names)}
+        gold = dict(rgba=[1, .8, .4, 1], mode="OPAQUE", emission=[0, 0, 0],
+                    transmission=0, metallic=1, roughness=.35)
+
+        def scan(exe, script, args, cwd, log):
+            self.assertEqual(script.name, "material_scan.py")
+            self.assertEqual(args[0], self.args.blend)
+            write(args[1], dict(values={"Gold": gold}, bindings=counts))
+
+        def inventory(*flags):
+            args = parser.parse_args(["materials", "--blend", str(self.args.blend), "--no-suggest", *flags])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                plan.run(args, lambda: "blender", scan)
+            row, = json.loads(out.getvalue())["materials"]
+            return row
+
+        sample, full = inventory(), inventory("--all-parts")
+        self.assertEqual(full["count"], 21)
+        self.assertEqual(full["parts"], names[::3] + names[1::3] + names[2::3])
+        self.assertFalse(full["parts_truncated"])
+        self.assertEqual(sample, dict(full, parts=full["parts"][:4], parts_truncated=True))
 
     def test_brief_and_web_prompts(self):
         self.args.brief = self.brief

@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import material_blender
 import material_check
-from records import digest
+from records import anchor_pair, digest
 from material_blender import plain_material
 from geometry_check import (CONTACT_NOTE, GEOMETRY_NOTE, check_modifiers, compare_locks,
                             contact_checks, lock_snapshot, meters_per_unit, read_contacts, read_locks,
@@ -216,6 +216,10 @@ def render(scene, frame, out, imported=False, alpha=False, *, views=None):
             raise RuntimeError(f"Render failed: {scene.render.filepath}")
 
 
+def view_hashes(folder):
+    return {f"{view}.png": digest(folder / f"{view}.png") for view in VIEWS}
+
+
 def compare(source, imported, source_geometry=None, imported_geometry=None):
     a, b = source["bounds"], imported["bounds"]
     error = max(abs(x - y) for key in a for x, y in zip(a[key], b[key]))
@@ -314,6 +318,7 @@ def main():
         baseline = args.baseline.resolve()
         open_blend(baseline)
         original = protected_state(names)
+    blend_hash = digest(blend)
     open_blend(blend)
     if names:
         locks = compare_locks(baseline, names, original, protected_state(names))
@@ -339,8 +344,10 @@ def main():
     bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", use_active_scene=True,
                               export_animations=False, export_image_format="NONE",
                               export_skins=False, export_morph=False, export_vertex_color="NONE")
+    glb_hash = digest(Path(glb))
     exported = material_check.wire(out / "model.glb")
     render(scene, frame, out, alpha=args.alpha)
+    images = view_hashes(out)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=glb, merge_vertices=False):
         raise RuntimeError(f"Could not reimport: {glb}")
@@ -368,7 +375,11 @@ def main():
             warnings.append(f"Check GLB contact {row['a']} / {row['b']}: {row['status']} "
                             f"(BVH pairs {row['overlap_pairs']}, sampled gap {row['gap_estimate']})")
     render(scene, frame, out, imported=True, alpha=args.alpha)
+    images["roundtrip.png"] = digest(out / "roundtrip.png")
+    if digest(blend) != blend_hash or digest(Path(glb)) != glb_hash:
+        raise RuntimeError("The Blender source or exported GLB changed during review")
     write_json(out / "audit.json", dict(blend=str(blend), blender=bpy.app.version_string,
+               blend_sha256=blend_hash, glb_sha256=glb_hash, image_sha256=images,
                frame=frame, clipping_risk=risks, source=source, roundtrip=result, materials=materials, warnings=warnings,
                alpha=args.alpha, locks=locks, contacts=contacts, contact_note=CONTACT_NOTE,
                meters_per_unit=scale))
@@ -377,7 +388,8 @@ def main():
         raise RuntimeError("GLB round trip failed. See audit.json")
     if positions:
         write_json(out / "anchors.json", dict(schema=1, coordinate_system="glTF", up_axis="Y", unit="m",
-                   glb_sha256=digest(Path(glb)), positions=positions))
+                   glb_sha256=glb_hash, positions=positions))
+        write_json(out / "anchor-pair.json", anchor_pair(glb_hash, digest(out / "anchors.json")))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Local attachment, save diagnostic and material report regressions."""
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -21,6 +22,37 @@ class ExportTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_thumbnail_probe_opt_in_no_residue(self):
+        def doctor(*args):
+            with redirect_stdout(StringIO()) as output, patch.object(job, "blender_exe", return_value="stub"), \
+                    patch.object(sys, "argv", ["job", "doctor", *map(str, args)]):
+                job.main()
+                return json.loads(output.getvalue())
+
+        with patch.object(job, "NamedTemporaryFile") as probe:
+            self.assertNotIn("thumbnail_cache", doctor())
+            probe.assert_not_called()
+        ok = doctor("--check-thumbnail-cache", self.root)["thumbnail_cache"]
+        self.assertIs(ok["exists"], True)
+        self.assertIs(ok["writable"], True)
+        missing = doctor("--check-thumbnail-cache", self.root / "absent")["thumbnail_cache"]
+        self.assertIs(missing["exists"], False)
+        self.assertIsNone(missing["writable"])
+        self.assertIn("warning", missing)
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_thumbnail_probe_distinguishes_stat_and_write_errors(self):
+        with patch.object(job, "NamedTemporaryFile", side_effect=OSError):
+            result = job.thumbnail_cache_status(self.root)
+        self.assertIs(result["exists"], True)
+        self.assertIs(result["writable"], False)
+        self.assertIn("warning", result)
+        with patch.object(Path, "stat", side_effect=OSError):
+            result = job.thumbnail_cache_status(self.root)
+        self.assertIsNone(result["exists"])
+        self.assertIsNone(result["writable"])
+        self.assertNotIn("권한", result["warning"])
 
     def test_thumbnail_only_not_mixed_failure(self):
         line = r'ERROR OpenImageIO write failed: Could not open file "C:\Home\.thumbnails\large\blender_123.png.png"'

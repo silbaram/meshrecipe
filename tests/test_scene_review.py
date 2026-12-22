@@ -77,6 +77,49 @@ class SceneReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "groups.*pivots"):
             self.prepare(self.spec)
 
+    def test_pose_metadata_checked_before_render(self):
+        for meta in [[], None, {"unknown": {"progress": .5}}, {"접기": {}},
+                     {"접기": {"unsupported": 1}}, {"접기": {"progress": False}},
+                     {"접기": {"progress": -.01}}, {"접기": {"progress": 1.1}},
+                     {"접기": {"angle_source": " "}}, {"접기": {"angle_source": 1}},
+                     {"접기": {"vertex_deformation_applied": 1}}, {"접기": {"vertex_deformation_applied": None}}]:
+            with self.subTest(meta=meta), self.assertRaises(ValueError):
+                self.prepare(dict(self.spec, pose_metadata=meta))
+        meta = {"original": dict(progress=1), "접기": dict(progress=0)}
+        self.assertEqual(self.prepare(dict(self.spec, pose_metadata=meta))["pose_metadata"], meta)
+
+    def test_game_progress_never_drives_pose_angles(self):
+        self.enterContext(redirect_stdout(StringIO()))
+        self.enterContext(patch.object(scene_review, "SIZE", 2))
+        poses = dict(half_angle={"left:Wing": -33}, game_half={"left:Wing": -41.25})
+        metadata = dict(half_angle=dict(angle_source="half <angle>|", vertex_deformation_applied=False),
+                        game_half=dict(progress=.5, angle_source="game", vertex_deformation_applied=True))
+        write(self.args.spec, dict(models=self.models, poses=poses, pose_metadata=metadata, views=["side"]))
+
+        def invoke(exe, script, args, root, log):
+            config, stage = args
+            plan = read(config)
+            self.assertEqual(plan["poses"], {"original": {}, **poses})
+            rows = []
+            for i, name in enumerate(plan["poses"]):
+                rows.append(dict(name=name, contacts=[], group_overlaps=[]))
+                write_png(stage / f"{i:02d}-side.png", (2, 2), lambda *_: bytes([1, 2, 3, 255]))
+            write(root / "result.json", dict(plan_sha256=digest(config), results=rows))
+
+        scene_review.run(self.args, lambda: "blender", invoke)
+        data = read(self.args.out / "scene.json")
+        self.assertEqual(data["pose_metadata"], metadata)
+        self.assertEqual(data["results"][2]["pose_metadata"], metadata["game_half"])
+        self.assertNotIn("progress", data["results"][1]["pose_metadata"])
+        self.assertEqual(data["poses"]["game_half"]["left:Wing"], -41.25)
+        report = (self.args.out / "report.md").read_text(encoding="utf-8")
+        self.assertEqual(report.count("진행률 50%"), 1)
+        self.assertIn("게임 정점 변형 미적용", report)
+        self.assertIn("각도 출처 game · 게임 정점 변형 적용", report)
+        self.assertIn("half &#60;angle&#62;&#124;", report)
+        self.assertIn("지정한 회전각만 적용", report)
+        self.assertNotIn("<angle>", report)
+
     def test_atomic_output_no_source_glbs_no_overwrite(self):
         self.enterContext(redirect_stdout(StringIO()))
         self.enterContext(patch.object(scene_review, "SIZE", 2))

@@ -8,6 +8,13 @@ import mesh_batch
 from records import SCRIPTS, digest, read, require_unused, write
 
 
+def merge_options(parser):
+    parser.add_argument("--merge-static", metavar="JSON|all",
+                        help="분리할 노드 이름 목록 파일 또는 모두 고정이면 all")
+    parser.add_argument("--merge-by-prefix", action="store_true",
+                        help="--merge-static과 함께 사용하면 첫 마침표 앞 이름이 같은 노드끼리만 병합")
+
+
 def protected(option, job=None):
     """Keep entire named parts. Never interpret an empty or misspelled file as 'all'."""
     keep = set()
@@ -27,7 +34,7 @@ def protected(option, job=None):
     return keep
 
 
-def publish(source, out, keep, blender_exe, invoke, *, expected_sha=None):
+def publish(source, out, keep, blender_exe, invoke, *, expected_sha=None, by_prefix=False, groups=None):
     source = source.resolve(strict=True)
     if not source.is_file() or source.suffix.lower() != ".glb":
         raise ValueError("병합할 정적 GLB 파일을 확인하세요.")
@@ -42,7 +49,7 @@ def publish(source, out, keep, blender_exe, invoke, *, expected_sha=None):
         stage.mkdir()
         target = stage / "model.glb"
         try:
-            audit = mesh_batch.merge(source, target, keep)
+            audit = mesh_batch.merge(source, target, keep, by_prefix=by_prefix, groups=groups)
         except mesh_batch.NoStaticPair as exc:
             print(json.dumps(dict(batch=None, status="skipped", source=str(source), reason=str(exc)),
                              ensure_ascii=False))
@@ -51,9 +58,14 @@ def publish(source, out, keep, blender_exe, invoke, *, expected_sha=None):
             raise ValueError("병합 도중 원본 GLB가 변경됐습니다.")
         merged = digest(target)
         check = stage / "roundtrip.json"
-        invoke(blender_exe(), SCRIPTS / "batch_check.py",
-               ["--source", source, "--merged", target, "--out", check], stage, stage / "check.log")
+        args = ["--source", source, "--merged", target, "--out", check]
+        if by_prefix:
+            args.append("--by-prefix")
+        invoke(blender_exe(), SCRIPTS / "batch_check.py", args, stage, stage / "check.log")
         rt = read(check)
+        if by_prefix and any(rt[k].get("prefix_triangles") != audit[k]["prefix_triangles"]
+                             for k in ("before", "after")):
+            raise ValueError("접두사별 삼각형 수가 Blender 재입력 기록과 다릅니다.")
         if (not rt["passed"] or set(rt["kept"]) != set(audit["kept"]) or not keep.issubset(rt["kept"])
                 or any(rt[k]["triangles"] != audit[k]["triangles"] or rt[k]["objects"] != audit[k]["meshes"]
                        for k in ("before", "after"))
@@ -69,6 +81,9 @@ def publish(source, out, keep, blender_exe, invoke, *, expected_sha=None):
                 "삼각형과 법선, UV, 재질, 내장 이미지 및 Blender 재입력을 확인했습니다.",
                 "리깅이나 회전축 생성은 포함되지 않습니다. 실제 드로 콜은 엔진에서 확인하세요.", "",
                 "[병합본](model.glb) · [분리 및 병합 목록](audit.json)"]
+        if by_prefix:
+            text.extend(["", "접두사별 삼각형 수를 병합 전후와 Blender 재입력에서 대조했습니다.",
+                         "원본 노드와 결과 노드의 대응은 [audit.json](audit.json)의 `node_map`을 확인하세요."])
         (stage / "report.md").write_text("\n".join(text) + "\n", encoding="utf-8")
         require_unused(out)
         stage.rename(out)

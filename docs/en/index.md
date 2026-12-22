@@ -10,7 +10,7 @@ MeshRecipe is a Codex skill for building and checking editable hard-surface mode
 | --- | --- |
 | Install the skill and make a first model | [Quickstart](guide.md) |
 | Understand what Codex does at each stage | [Workflow and reasoning effort](workflow.md) |
-| See actual results and limitations | [Validation results and v1.1 changes](roadmap.md) |
+| See actual results and limitations | [Validation results and v1.2 changes](roadmap.md) |
 | Make the skill easier to discover in one project | [Optional project rule](project-rule.md) |
 
 ## Build and review a model

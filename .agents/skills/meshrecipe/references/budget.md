@@ -73,9 +73,38 @@ python -B "$s/job.py" optimize --job "$job" --purpose mobile --manifest "$work/m
 ```
 
 - `--job`은 잠금·접합 부품도 분리한다. 양쪽 경로 모두 알파 블렌딩·투과 재질과 완전히 투명한 마스크가 있는 노드를 분리한다. 남는 고정 메시가 두 개 미만이면 `skipped`를 출력하고 분리본을 유지한다. 목록은 병합 단계에만 쓰며 감축 잠금이나 회전축을 만들지 않는다.
-- 고정 부품을 한 메시 안에 재질별 프리미티브로 묶는다. 재질 이름이 없거나 중복돼도 재질 인덱스로 구분한다. 재질이 지정되지 않은 면은 기본 재질로 따로 유지한다.
-- MeshRecipe 형식의 변환 없는 독립 루트 메시와 인덱스 삼각형을 지원한다. 정점 속성은 위치·법선과 선택적 UV0·UV1이다. 고정 메시의 UV 구성이 달라지거나 계층·리깅·애니메이션·모프가 있으면 중단한다.
+- 기본값은 고정 부품을 `MeshRecipe Static` 메시 하나로 묶는다. 출력 메시마다 재질 인덱스별로 프리미티브를 나눈다. 재질 이름이 없거나 중복돼도 구분하며 재질이 지정되지 않은 면은 기본 재질로 따로 유지한다.
+- MeshRecipe 형식의 변환 없는 독립 루트 메시와 인덱스 삼각형을 지원한다. 정점 속성은 위치·법선과 선택적 UV0·UV1이다. 한 묶음 안에서 UV 구성이 달라지거나 계층·리깅·애니메이션·모프가 있으면 중단한다.
 - 병합만 하면 새 `--out/model.glb`, 경량화나 재질 처리와 함께 실행하면 `--out/merged/model.glb`로 발행한다. 병합에 실패해도 앞 단계의 분리본은 남는다. `audit.json`에서 분리·병합 목록, 재질별 삼각형의 좌표·순서·법선·UV와 내장 이미지 일치 여부를 확인한다. `roundtrip.json`은 Blender 재입력 기록이다. 프리미티브 감소와 실제 엔진 드로 콜·FPS를 구별한다.
+
+### 게임에서 접두사로 찾는 그룹 유지
+
+게임 로더가 `Island.*` 이름으로 섬을 찾는다면 `optimize --merge-static`에 `--merge-by-prefix`를 추가한다. 모두 고정된 모델에서는 `Island.Rock`과 `Island.Sand`가 `Island.Static`으로, `Drift.Board`와 `Drift.Rope`가 `Drift.Static`으로 각각 합쳐진다. 기본 병합에서는 이 접두사가 사라진다.
+
+```powershell
+python -B "$s/job.py" optimize --glb "$work/model.glb" --merge-static all --merge-by-prefix --out "$work/grouped"
+python -B "$s/job.py" inspect --glb "$work/grouped/model.glb" --group-by-prefix --out "$work/grouped-check"
+```
+
+[접두사 검사](groups.md)와 같이 첫 마침표 앞 이름으로 그룹을 정한다. 접두사가 없거나 형식이 잘못된 이름, 대소문자가 섞여 구분하기 어려운 이름은 분리 상태로 둔다. 그룹마다 병합할 노드가 두 개 이상 필요하다. 조건에 맞는 그룹이 하나도 없으면 `skipped`를 반환하고 병합 GLB를 만들지 않는다. `Island.Static`이나 `Island.Static.Hinge`가 있으면 `Island.Static_001`부터 사용 중인 번호를 건너뛴다. 다시 검사할 때 보호한 자식 부품과 병합 노드를 구별할 수 있다.
+
+게임에서 노드 이름과 다른 그룹 별칭을 사용하면 병합 전에 `--groups`로 [그룹 설정](groups.md)을 전달한다. `optimize`에서는 `--merge-static`과 `--merge-by-prefix`를 함께 쓸 때 지정할 수 있다.
+
+```powershell
+python -B "$s/job.py" optimize --glb "$work/model.glb" --merge-static "$work/moving.json" --merge-by-prefix --groups "$work/groups.json" --out "$work/grouped-safe"
+```
+
+파일에 직접 배정한 부품은 분리 목록과 함께 보호한다. 예를 들어 `Boat.Rudder`의 별칭이 `Boat.Static`이면 고정 부품은 `Boat.Static_001`로 병합한다. 그룹에 모든 부품을 직접 배정하면 병합할 대상이 남지 않을 수 있다. 별칭은 GLB 노드만 보고 알아낼 수 없으므로 병합 전부터 같은 설정을 사용한다.
+
+`inspect --group-by-prefix`에서 소속이 모호한 부품도 분리해 둔다. 예를 들어 `Tern.WingL.Hinge`를 별도 그룹에 넣으면 새로 추가된 `Tern.WingL.Panel`을 꼬리와 합치지 않는다. 병합한 경우 `audit.json`의 `checks.group_membership_equal`에서 원본과 결과의 소속을 대조한 결과를 확인할 수 있다.
+
+`optimize`는 직접 배정한 부품으로 관절 종류와 부모 관계를 검사한다. 초안에 부모 그룹이 빠져 있으면 GLB의 명확한 접두사로만 보충한다. `game`에 넘길 때는 필요한 부모 그룹과 구성 노드를 명시한다.
+
+[게임 패키지](game.md)에서는 `game --merge-static`에 `--merge-by-prefix`를 추가해 각 LOD의 접두사를 유지한다.
+
+이름을 그대로 유지할 부품이 있다면 `all` 대신 정확한 이름 목록을 지정한다. GLB 병합 전후와 Blender 재입력에서 접두사별 삼각형 수를 대조한다. `audit.json`의 `node_map`에서 원본 이름과 결과 이름의 대응을 확인한다. `before.prefix_triangles`와 `after.prefix_triangles`를 실제 게임 로더의 집계와 비교한다. 병합 전 이름을 나열한 그룹 파일은 새로 만들거나 갱신한다.
+
+집계는 첫 마침표 앞의 비어 있지 않은 이름을 대소문자 그대로 사용한다. 예를 들어 `Island.Rock`과 `Island.rock`은 별개로 남지만 둘 다 `Island` 합계에 들어간다. 마침표가 없는 이름은 이 집계에서 빠진다. PowerShell 7에서 대소문자만 다른 키가 있으면 `ConvertFrom-Json -AsHashtable`로 읽는다.
 
 ## 결과 판독
 

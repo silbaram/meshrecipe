@@ -152,7 +152,48 @@ def delivery_sources(root):
     files.update({name: root / "review" / name for name in ("model.glb", "audit.json", "angle.png")})
     if (root / "anchor-names.json").is_file():
         files["anchors.json"] = root / "review/anchors.json"
+        if (root / "review/anchor-pair.json").is_file():
+            files["anchor-pair.json"] = root / "review/anchor-pair.json"
     return files
+
+
+def anchor_pair(glb_sha256, anchors_sha256):
+    """A content version changes even when only an Empty moves."""
+    hashes = {"model.glb": glb_sha256, "anchors.json": anchors_sha256}
+    version = hashlib.sha256(f"{glb_sha256}:{anchors_sha256}".encode("ascii")).hexdigest()
+    return dict(schema=1, version=version, hashes=hashes)
+
+
+def verify_anchors(manifest, glb=None, anchors=None, version=None, *, names=None):
+    """Validate a trusted release pair. File locations never come from the manifest."""
+    glb = glb or manifest.with_name("model.glb")
+    anchors = anchors or manifest.with_name("anchors.json")
+    signature = digest(glb)
+    raw = anchors.read_bytes()
+    pair = None
+    if manifest is not None:
+        pair = read(manifest, unique=True)
+        actual = anchor_pair(signature, hashlib.sha256(raw).hexdigest())
+        if (not isinstance(pair, dict) or type(pair.get("schema")) is not int
+                or not isinstance(pair.get("hashes"), dict)):
+            raise ValueError(f"기준점 버전 파일 형식 오류  {manifest}")
+        for name, hashed in actual["hashes"].items():
+            if pair["hashes"].get(name) != hashed:
+                path = glb if name == "model.glb" else anchors
+                raise ValueError(f"기준점 묶음의 파일 해시 불일치  {name} ({path})")
+        if pair != actual or (version is not None and version != actual["version"]):
+            raise ValueError(f"기준점 묶음 버전 불일치  {manifest}")
+    info = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_fields)
+    points = info.get("positions") if isinstance(info, dict) else None
+    if (not isinstance(points, dict) or not unique_names(list(points))
+            or (names is not None and (not unique_names(names) or set(names) != points.keys()))
+            or type(info.get("schema")) is not int or info["schema"] != 1 or info.get("coordinate_system") != "glTF"
+            or info.get("up_axis") != "Y" or info.get("unit") != "m" or info.get("glb_sha256") != signature
+            or not all(isinstance(v, list) and len(v) == 3
+                       and all(type(x) in (int, float) and math.isfinite(x) for x in v)
+                       for v in points.values())):
+        raise ValueError(f"GLB와 기준점 목록 또는 좌표가 일치하지 않습니다  {anchors}")
+    return pair
 
 
 def unique_names(names):
@@ -161,19 +202,23 @@ def unique_names(names):
             and len(set(names)) == len(names))
 
 
-def checked_audit(root, *, legacy=False):
+def checked_audit(root, *, legacy=False, require_pair=False):
     """Require the same checks before publishing a run and when reopening it."""
     audit = read(root / "review" / "audit.json")
     if not isinstance(audit, dict) or not isinstance(audit.get("roundtrip"), dict):
         raise ValueError(f"완료되지 않은 GLB 검증  {root}")
-    if audit["roundtrip"].get("passed") is not True or audit.get("clipping_risk") != []:
+    rt = audit["roundtrip"]
+    if (rt.get("passed") is not True or audit.get("clipping_risk") != []
+            or rt.get("triangle_delta", 0) != 0 or rt.get("mismatched_parts", []) != []
+            or rt.get("geometry_mismatched_parts", []) != []):
         raise ValueError(f"형상, GLB 또는 카메라 범위를 확인하세요  {root}")
     locks = audit.get("locks")
     if locks is not None or (root / "locks.json").is_file():
         names = read(root / "locks.json")
         if (not unique_names(names) or not isinstance(locks, dict) or locks.get("passed") is not True
                 or locks.get("names") != names or type(locks.get("checked")) is not int
-                or locks["checked"] != len(names)):
+                or locks["checked"] != len(names) or any(locks.get(k, []) != []
+                    for k in ("changed", "missing_baseline", "missing_refined"))):
             raise ValueError(f"잠금 검사 실패 또는 대상 불일치  {root}")
     contacts = audit.get("contacts", [])
     if not isinstance(contacts, list) or not all(isinstance(row, dict) for row in contacts):
@@ -184,18 +229,27 @@ def checked_audit(root, *, legacy=False):
             raise ValueError(f"접합 검사 대상 불일치  {root}")
     material_check.require(audit, legacy=legacy)
     names_file, sidecar = root / "anchor-names.json", root / "review/anchors.json"
-    if names_file.is_file() or sidecar.is_file():
-        names, info = read(names_file), read(sidecar, unique=True)
-        points = info.get("positions") if isinstance(info, dict) else None
-        if (not unique_names(names) or not isinstance(points, dict) or set(names) != points.keys()
-                or info.get("schema") != 1 or info.get("coordinate_system") != "glTF"
-                or info.get("up_axis") != "Y" or info.get("unit") != "m"
-                or info.get("glb_sha256") != digest(root / "review/model.glb")
-                or not all(isinstance(v, list) and len(v) == 3
-                           and all(type(x) in (int, float) and math.isfinite(x) for x in v)
-                           for v in points.values())):
-            raise ValueError(f"GLB와 기준점 목록 또는 좌표가 일치하지 않습니다  {root}")
+    pair = root / "review/anchor-pair.json"
+    if names_file.is_file() or sidecar.is_file() or pair.exists():
+        names = read(names_file)
+        if not unique_names(names):
+            raise ValueError(f"기준점 이름 목록 오류  {names_file}")
+        verify_anchors(pair if require_pair or pair.exists() else None, root / "review/model.glb", sidecar, names=names)
     return audit
+
+
+def verify_review_hashes(audit, hashes):
+    """Bind the receipt to Blender's review bytes when the audit provides them."""
+    pinned = {name: audit[field] for name, field in (("model.blend", "blend_sha256"),
+                                                    ("review/model.glb", "glb_sha256")) if field in audit}
+    if "image_sha256" in audit:
+        images = audit["image_sha256"]
+        if not isinstance(images, dict) or images.keys() != {f"{view}.png" for view in VIEWS}:
+            raise ValueError("검수 이미지 해시 목록이 올바르지 않습니다.")
+        pinned.update({f"review/{name}": value for name, value in images.items()})
+    for name, expected in pinned.items():
+        if not isinstance(expected, str) or hashes.get(name) != expected:
+            raise ValueError(f"Blender 검수 결과와 파일 해시가 다릅니다  {name}")
 
 
 def require_outputs(root, stage, spec, hashes):
@@ -205,6 +259,8 @@ def require_outputs(root, stage, spec, hashes):
     required.update(f"review/{view}.png" for view in VIEWS)
     if (root / "anchor-names.json").exists() or (root / "review/anchors.json").exists():
         required.update(("anchor-names.json", "review/anchors.json"))
+    if (root / "review/anchor-pair.json").exists():
+        required.add("review/anchor-pair.json")
     if stage != "base":
         required.add("compare.html")
         if spec.get("masks"):
@@ -240,6 +296,7 @@ def result(job, stage):
             raise ValueError("현재 초안의 카메라 또는 검증 이력이 바뀌었습니다.")
     verify(root, receipt["hashes"])
     audit = checked_audit(root, legacy="material_review" not in receipt)
+    verify_review_hashes(audit, receipt["hashes"])
     if receipt.get("save_notice"):
         audit["save_notice"] = receipt["save_notice"]
     return root, receipt["label"], audit

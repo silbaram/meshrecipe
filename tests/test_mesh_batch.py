@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe/scripts"))
 import glb_stats
+import group_inspect
 import mesh_batch
 
 PNG = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
@@ -67,6 +68,18 @@ def encode(doc, data):
             + meta + struct.pack("<I4s", len(data), b"BIN\0") + data)
 
 
+def prefix_fixture(names=("Island.Rock", "Drift.Board", "Island.Sand", "Drift.Rope")):
+    doc, data = fixture()
+    doc["materials"] = doc["materials"][:1]
+    for node, name in zip(doc["nodes"], names, strict=True):
+        node["name"] = name
+        i = node["mesh"]
+        primitive = doc["meshes"][i]["primitives"][0]
+        primitive["material"] = 0
+        doc["accessors"][primitive["attributes"]["POSITION"]].update(min=[i, 0, 0], max=[i, 1, 1])
+    return encode(doc, data)
+
+
 class MeshBatchTest(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -91,6 +104,111 @@ class MeshBatchTest(unittest.TestCase):
         self.assertEqual([n["name"] for n in out["nodes"]], ["Wheel", "Glass", mesh_batch.STATIC])
         self.assertEqual([row[0] for row in nodes["Glass"]], [1, 0])
         self.assertEqual(list(nodes[mesh_batch.STATIC][0][2]), [0, 1, 2, 3, 4, 5])
+
+    def test_prefix_batch_keeps_inspect_groups_and_matches_interleaved_nodes(self):
+        original = prefix_fixture()
+        self.src.write_bytes(original)
+        report = mesh_batch.merge(self.src, self.dst, set(), by_prefix=True)
+        self.assertEqual(self.src.read_bytes(), original)
+        self.assertEqual(report["node_map"], {
+            "Island.Rock": "Island.Static", "Island.Sand": "Island.Static",
+            "Drift.Board": "Drift.Static", "Drift.Rope": "Drift.Static"})
+        self.assertTrue(report["checks"]["prefix_triangles_equal"])
+        for path, key in ((self.src, "before"), (self.dst, "after")):
+            info = group_inspect.inspect(path, {}, by_prefix=True)
+            self.assertEqual(info["issues"], [])
+            self.assertEqual(info["body"]["triangles"], 0)
+            self.assertEqual({p: g["triangles"] for p, g in info["groups"].items()}, {"Drift": 2, "Island": 2})
+            self.assertEqual(report[key]["prefix_triangles"], {"Drift": 2, "Island": 2})
+        self.assertEqual(set(mesh_batch._read(self.dst)[2]), {"Island.Static", "Drift.Static"})
+        legacy = self.dst.with_name("legacy.glb")
+        mesh_batch.merge(self.src, legacy, set())
+        self.assertEqual(set(mesh_batch._read(legacy)[2]), {mesh_batch.STATIC})
+
+    def test_prefix_batch_reserves_protected_and_transparent_names(self):
+        doc, data = fixture()
+        for node, name in zip(doc["nodes"], ("Boat.Hull.L", "Boat.Hull.R", "Boat.static", "Boat.Glass")):
+            node["name"] = name
+        self.src.write_bytes(encode(doc, data))
+        report = mesh_batch.merge(self.src, self.dst, {"Boat.static"}, by_prefix=True)
+        self.assertEqual(report["kept"], ["Boat.static", "Boat.Glass"])
+        self.assertEqual(report["node_map"], {
+            "Boat.Hull.L": "Boat.Static_001", "Boat.Hull.R": "Boat.Static_001",
+            "Boat.static": "Boat.static", "Boat.Glass": "Boat.Glass"})
+        self.assertEqual(report["after"]["prefix_triangles"], {"Boat": 4})
+
+    def test_prefix_batch_avoids_protected_child_branches_when_reinspected(self):
+        fixed = ("Tern.Body", "Tern.Rock")
+        kept = ("Tern.Static.Hinge", "Tern.sTaTiC_001.Pin")
+        self.src.write_bytes(prefix_fixture((*fixed, *kept)))
+        groups = {"Arm": dict(nodes=list(kept), parent="Tern", kind="hinge")}
+        before = group_inspect.inspect(self.src, groups, True)
+        audit = mesh_batch.merge(self.src, self.dst, set(kept), by_prefix=True)
+        after = group_inspect.inspect(self.dst, groups, True)
+        self.assertEqual(audit["node_map"]["Tern.Body"], "Tern.Static_002")
+        self.assertEqual(after["issues"], [])
+        self.assertEqual(after["groups"]["Arm"], before["groups"]["Arm"])
+        self.assertEqual(after["groups"]["Tern"]["triangles"], 2)
+
+    def test_prefix_batch_leaves_ungrouped_or_single_nodes_and_skips_ambiguous_pairs(self):
+        for names in (("Sea.A", "Sea.B", "SEA.C", "Wave.D"),
+                      ("Sea.A", "Sea.a", "Sea.C", "Wave.D"),
+                      ("Sea.A", "Sea..B", "Wave.C", "Wave. D")):
+            self.src.write_bytes(prefix_fixture(names))
+            with self.subTest(names=names), self.assertRaises(mesh_batch.NoStaticPair):
+                mesh_batch.merge(self.src, self.dst, set(), by_prefix=True)
+            self.assertFalse(self.dst.exists())
+        for i, name in enumerate(("Body", "Island..Hull", mesh_batch.STATIC, ".Rock")):
+            self.src.write_bytes(prefix_fixture(("Island.A", "Island.B", name, "Drift.Top")))
+            result = mesh_batch.merge(self.src, self.dst.with_name(f"{i}.glb"), set(), by_prefix=True)
+            self.assertEqual(result["kept"], [name, "Drift.Top"])
+            count = 3 if name == "Island..Hull" else 2
+            self.assertEqual(result["after"]["prefix_triangles"], {"Island": count, "Drift": 1})
+
+    def test_prefix_counts_include_ambiguous_names_kept_for_loader(self):
+        self.src.write_bytes(prefix_fixture(("Island.Rock", "Island.rock", "Island.Sand", "Island.Soil")))
+        report = mesh_batch.merge(self.src, self.dst, set(), by_prefix=True)
+        self.assertEqual(set(report["kept"]), {"Island.Rock", "Island.rock"})
+        for key in ("before", "after"):
+            self.assertEqual(report[key]["prefix_triangles"], {"Island": 4})
+
+    def test_prefix_batch_rejects_invalid_groups_before_writing(self):
+        self.src.write_bytes(prefix_fixture(("Boat.Hinge", "Boat.Deck", "Boat.Trim", "Boat.Core")))
+        for groups in ({"Wing": ["Boat.Missing"]},
+                       {"Wing": ["Boat.Hinge"], "Arm": ["Boat.Hinge"]},
+                       {"Wing": dict(nodes=["Boat.Hinge"], axis=[0, 0, 0])},
+                       {"Wing": dict(nodes=["Boat.Hinge"], parent="Missing")},
+                       {"Wing": dict(nodes=["Boat.Hinge"], parent="Boat"),
+                        "Boat": dict(nodes=["Boat.Core"], parent="Wing")}):
+            with self.subTest(groups=groups), patch.object(mesh_batch, "_write") as writer:
+                with self.assertRaises(ValueError) as error:
+                    mesh_batch.merge(self.src, self.dst, set(), by_prefix=True, groups=groups)
+                self.assertNotIsInstance(error.exception, mesh_batch.NoStaticPair)
+                writer.assert_not_called()
+                self.assertFalse(self.dst.exists())
+
+    def test_prefix_batch_detects_silent_reassignment_within_one_prefix(self):
+        names = ("Tern.WingL.Hinge", "Tern.WingL.Panel", "Tern.Body", "Tern.Tail")
+        self.src.write_bytes(prefix_fixture(names))
+        groups = {"Wing": dict(nodes=[names[0]], parent="Tern")}
+        wrong = dict.fromkeys(names[1:], "Tern.Static")
+        with patch.object(mesh_batch, "_targets", return_value=wrong), self.assertRaisesRegex(
+                ValueError, "그룹 소속 변경.*Tern.WingL.Panel"):
+            mesh_batch.merge(self.src, self.dst, set(), by_prefix=True, groups=groups)
+        self.assertFalse(self.dst.exists())
+
+    def test_prefix_batch_detects_misrouted_geometry_even_with_equal_triangle_counts(self):
+        self.src.write_bytes(prefix_fixture())
+        writer = mesh_batch._write
+
+        def swap(stream, doc, images, nodes, keep, targets):
+            wrong = dict(targets)
+            wrong["Island.Rock"], wrong["Drift.Board"] = wrong["Drift.Board"], wrong["Island.Rock"]
+            writer(stream, doc, images, nodes, keep, wrong)
+
+        with patch.object(mesh_batch, "_write", swap), self.assertRaises(ValueError):
+            mesh_batch.merge(self.src, self.dst, set(), by_prefix=True)
+        self.assertFalse(self.dst.exists())
 
     def test_pbr_two_uv_sets_emission_and_image(self):
         doc, data = fixture(pbr=True)

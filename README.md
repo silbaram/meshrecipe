@@ -93,4 +93,4 @@ MeshRecipe's core tools, documentation, and independent game engine adapters use
 
 Using MeshRecipe does not automatically place your 3D models under either code license. Check the terms of copied scripts, reused parts, and third-party assets before sharing. See [licensing and redistribution](.agents/skills/meshrecipe/LICENSING.md).
 
-[All guides](docs/en/index.md) · [How the skill works](docs/en/workflow.md) · [Run the tests](docs/en/testing.md) · [What's new in v1.1](docs/en/roadmap.md#meshrecipe-v11)
+[All guides](docs/en/index.md) · [How the skill works](docs/en/workflow.md) · [Run the tests](docs/en/testing.md) · [What's new in v1.2](docs/en/roadmap.md#meshrecipe-v12)
