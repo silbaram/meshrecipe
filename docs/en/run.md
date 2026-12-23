@@ -95,7 +95,7 @@ python -B $runner trial --job $job --stage refined
 - `clash.hidden` lists parts whose visible area fell by at least 15% from the draft, with the before and after shares in `visible` and the new obstructions in `blocked_by`. `clash.crossed` lists pairs that did not touch in the draft and now penetrate each other by at least 0.2% of the model diagonal, with the depth. `crossed_shallow` only counts shallower new penetrations. Find their names under `pairs` in `clash.json` in the same folder. Intended overlaps also appear, so check them in `boards`. Fix unintended ones and explain the rest in `handoff.md`. Newly added parts, penetration into open meshes, and overlaps already in the draft are not listed.
 - `boards` places the reference, previous stage, current result, and outline difference side by side on a light background. Without masks, only the renders appear. Dark renders are brightened, so judge colors from the original renders. Open the close-ups or originals for small parts.
 
-A published `run` also creates the `board` folder, and refinement stages save `clash.json`. The side-by-side close-ups from `surface` are in the `board` folder of its output. If an aid cannot be created, `aids_notice` gives the reason and the candidate stays valid.
+A published `run` also creates the `board` folder, and refinement stages save `clash.json`. The side-by-side close-ups from `surface` are in the `board` folder of its output. If an aid cannot be created, `aids_notice` gives the reason and the candidate stays valid. If the script changed after the last trial, `trial_notice` lists the trial and the changed lines.
 
 ### Read the draft handoff
 
@@ -121,7 +121,7 @@ For depth and assembly details hidden by the silhouette, use the [`surface` chec
 
 ### Verify the GLB round trip
 
-Blender reopens the `.blend` and evaluates visible meshes. Validation blocks viewport/render mismatches in modifier visibility or subdivision levels, clipping, and differences after reimport in part names, bounds, triangle counts, world-space triangle coordinates, or face winding. Triangle reordering and vertex splits at UV or normal boundaries are allowed. [Material checks](materials.md) compare colors, alpha, and face assignments across the original model, GLB, and reimport. These checks do not guarantee identical shading or pivots.
+Blender reopens the `.blend` and evaluates visible meshes. Validation blocks viewport/render mismatches in modifier visibility or subdivision levels, clipping, and differences after reimport in part names, bounds, triangle counts, world-space triangle coordinates, or face winding. Triangle reordering and vertex splits at UV or normal boundaries are allowed. A `flipped_shells` warning names parts with a closed shell that faces inward or has mixed face directions. A shell entirely inside an outward shell of the same mesh counts as a cavity wall and is skipped. Open meshes and slivers below one millionth of the part area are not checked. [Material checks](materials.md) compare colors, alpha, and face assignments across the original model, GLB, and reimport. These checks do not guarantee identical shading or pivots.
 
 ## Review and select a candidate
 
@@ -143,7 +143,7 @@ The `evidence` value from `inspect` identifies the verification records for the 
 - Automatic selection needs a valid draft and at least one valid refinement. The `views` array must contain all six names exactly once. Report any missing render and review it before selecting.
 - Set `decision` to `base`, `refined`, `retry`, or `revise`. For `revise`, address the specific findings, run the `retry` stage, and review a fresh `inspect` result. To retain earlier assessments, save the new one separately and pass `--assessment <new-file>` to `finish`.
 - `clash` does not block selection. Check each entry in the images, decide whether it is a defect, and record remaining defects in `limits`. The six views may be reviewed in the `boards` images.
-- Resolve warnings on the selected model first. Check both `warnings` and `silhouette.warnings` in the `inspect` output. Only for intentional conditions, explain the reason in `accept_warning`.
+- Resolve warnings on the selected model first. Check both `warnings` and `silhouette.warnings` in the `inspect` output. If `trial_notice` is present, inspect the parts built by the changed lines in the close-ups. Only for intentional conditions, explain the reason in `accept_warning`.
 
 ```powershell
 python -B $runner finish --job $job --choose auto

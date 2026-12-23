@@ -298,7 +298,7 @@ def result(job, stage):
     verify(root, receipt["hashes"])
     audit = checked_audit(root, legacy="material_review" not in receipt)
     verify_review_hashes(audit, receipt["hashes"])
-    for key in ("save_notice", "aids_notice"):
+    for key in ("save_notice", "aids_notice", "trial_notice"):
         if receipt.get(key):
             audit[key] = receipt[key]
     return root, receipt["label"], audit

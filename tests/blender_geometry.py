@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 import sys
 
+import bmesh
 import bpy
+from mathutils import Matrix
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "meshrecipe" / "scripts"
@@ -38,6 +40,56 @@ def test_geometry():
     result = review.compare(summary, summary, {"Test": a}, {"Test": data(p, [1, 0, 4] + t[3:])})
     assert not result["passed"] and result["geometry_mismatched_parts"] == ["Test"]
     assert result["triangle_delta"] == result["part_bounds_max_error"] == 0
+
+
+def solid(*parts):
+    """Join boxes given as (center, size, inward) into one bmesh."""
+    bm = bmesh.new()
+    for center, size, inward in parts:
+        made = bmesh.ops.create_cube(bm, size=size, matrix=Matrix.Translation(center))["verts"]
+        if inward:
+            bmesh.ops.reverse_faces(bm, faces=list({f for v in made for f in v.link_faces}))
+    return bm
+
+
+def test_flipped_shells():
+    def count(*parts, edit=None):
+        bm = solid(*parts)
+        if edit:
+            bm.faces.ensure_lookup_table()
+            edit(bm)
+        found = qa.flipped_shells(bm)
+        bm.free()
+        return found
+
+    body, far = ((0, 0, 0), 2, False), (500, 500, 500)
+    assert count(body) == 0
+    assert count(((0, 0, 0), 2, True)) == 1
+    assert count((far, .01, False)) == 0 and count((far, .01, True)) == 1
+    # One reversed face keeps every edge manifold.
+    assert count(body, edit=lambda bm: bm.faces[0].normal_flip()) == 1
+    # The wall of a cavity faces inward on purpose. A reversed part that sticks out does not.
+    assert count(body, ((0, 0, 0), 1, True)) == 0
+    assert count(body, ((1, 0, 0), 1, True)) == 1
+    assert count(body, ((5, 0, 0), 1, True), ((8, 0, 0), 1, True)) == 2
+    # A stray sliver is ignored next to its part, but a small bolt is not.
+    assert count(body, ((5, 0, 0), .001, True)) == 0
+    assert count(body, ((5, 0, 0), .01, True)) == 1
+    # An open shell has no inside.
+    assert count(((0, 0, 0), 2, True), edit=lambda bm: bm.faces.remove(bm.faces[0])) == 0
+
+
+def test_flipped_warning(work):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    cube("Plain", 0)
+    cube("Cuff", 4).data.flip_normals()
+    # A mirrored object is corrected before measuring.
+    cube("Mirror", 8).scale.x = -1
+    save(work / "flipped.blend")
+    audit = run_review(work, "flipped.blend", "flipped")
+    assert audit["warnings"] == ["Source flipped_shells: 1 in Cuff"], audit["warnings"]
+    assert {m["name"]: m["flipped_shells"] for m in audit["source"]["meshes"]} == dict(Plain=0, Cuff=1, Mirror=0)
+    assert audit["source"]["non_manifold_edges"] == 0 and audit["roundtrip"]["passed"]
 
 
 def save(path):
@@ -207,10 +259,12 @@ if __name__ == "__main__":
     output = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
     output.mkdir()
     test_geometry()
+    test_flipped_shells()
     make_fixtures(output)
     test_locks(output)
     test_modifiers(output)
     test_contacts(output)
     test_scene_units(output)
     test_winding_failure(output)
+    test_flipped_warning(output)
     print("Geometry QA tests passed")

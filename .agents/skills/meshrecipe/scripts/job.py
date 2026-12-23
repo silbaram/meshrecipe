@@ -1,6 +1,7 @@
 """The coordinating agent delegates modeling. This runner manages reusable sources, Blender and QA."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 import json
 import os
 import re
@@ -514,6 +515,25 @@ def trial(args):
     print(json.dumps(info, ensure_ascii=False, separators=(",", ":")))
 
 
+def _after_trial(work, script):
+    """List the lines of the submitted script that differ from the last trial."""
+    trials = [p.parent for p in work.glob("trial-*/trial.json") if p.parent.name[6:].isdecimal()]
+    if not trials:
+        return None
+    last = max(trials, key=lambda p: int(p.name[6:]))
+    before, after = (p.read_text(encoding="utf-8", errors="replace").splitlines() for p in (last / script.name, script))
+    lines = []
+    for tag, _, _, start, end in SequenceMatcher(None, before, after).get_opcodes():
+        if tag == "delete":
+            lines.append(f"{start + 1} 앞 삭제")
+        elif tag != "equal":
+            lines.append(f"{start + 1}-{end}" if end - start > 1 else str(end))
+    if not lines:
+        return None
+    more = f" 외 {len(lines) - 12}곳" if len(lines) > 12 else ""
+    return f"마지막 시험({last.name}) 뒤에 {script.name} 수정  {', '.join(lines[:12])}{more}"
+
+
 def run(args):
     job, stage = args.job, args.stage
     spec = checked_spec(job)
@@ -585,13 +605,15 @@ def run(args):
         notice["save_notice"] = "모델 저장 성공 · Blender 썸네일 저장 실패"
     if failed:
         notice["aids_notice"] = failed
+    if untested := _after_trial(work, target / script):
+        notice["trial_notice"] = untested
     write(record, dict(run=target.name, label=label, requested=args.executed_as, hashes=hashes, **notice,
                        material_review=material_check.VERSION,
                        base_sha256=None if is_base else digest(base / "model.blend"),
                        base_receipt_sha256=base_receipt_sha),
           replace=args.recover)
     print(target)
-    for text in (notice.get("save_notice"), *failed):
+    for text in (notice.get("save_notice"), notice.get("trial_notice"), *failed):
         if text:
             print(text)
     for info in aids.values():

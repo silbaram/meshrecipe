@@ -20,8 +20,8 @@ import material_check
 from records import anchor_pair, digest
 from material_blender import plain_material
 from geometry_check import (CONTACT_NOTE, GEOMETRY_NOTE, check_modifiers, compare_locks,
-                            contact_checks, lock_snapshot, meters_per_unit, read_contacts, read_locks,
-                            same_geometry, triangle_buffers)
+                            contact_checks, flipped_shells, lock_snapshot, meters_per_unit, read_contacts,
+                            read_locks, same_geometry, triangle_buffers)
 
 
 # Directions from the model center to the cameras, in Blender world space.
@@ -108,7 +108,8 @@ def corners(box):
     return (Vector(p) for p in product(*zip(box["min"], box["max"])))
 
 
-def audit(scene, geometry=None):
+def audit(scene, geometry=None, *, sides=False):
+    """Measure each mesh. GLB splits vertices at seams, so check sides on the source only."""
     rows = []
     for obj in scene.objects:
         if obj.type != "MESH":
@@ -128,6 +129,8 @@ def audit(scene, geometry=None):
                          non_manifold_edges=sum(not e.is_manifold for e in bm.edges),
                          boundary_edges=sum(e.is_boundary for e in bm.edges),
                          degenerate_triangles=sum(t.area <= epsilon for t in mesh.loop_triangles)))
+        if sides:
+            rows[-1]["flipped_shells"] = flipped_shells(bm)
         bm.free()
     if not rows:
         raise ValueError("Expected at least one mesh")
@@ -336,7 +339,7 @@ def main():
     scene = snapshot()
     source_faces = material_blender.face_groups(scene)
     source_geometry = {}
-    source = audit(scene, source_geometry)
+    source = audit(scene, source_geometry, sides=True)
     frame, risks = framing(args, source)
     out.mkdir(parents=True)
     write_json(out / "frame.json", frame)
@@ -362,6 +365,10 @@ def main():
     contacts = contact_checks(scene, pairs, unit_scale=scale)
     warnings = [f"Source {k}: {source[k]}" for k in ("non_manifold_edges", "degenerate_triangles")
                 if source[k]]
+    if source["flipped_shells"]:
+        names = [row["name"] for row in source["meshes"] if row["flipped_shells"]]
+        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+        warnings.append(f"Source flipped_shells: {source['flipped_shells']} in {', '.join(names[:5])}{more}")
     if risks:
         warnings.append("Frame may clip geometry in: " + ", ".join(risks))
     if not result["passed"]:

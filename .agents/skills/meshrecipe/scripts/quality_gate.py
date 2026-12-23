@@ -55,7 +55,7 @@ def stage_summary(stage, verified, requested=()):
         return report
 
     # Use source topology for defects. GLB can legitimately split vertices at seams.
-    defects = ("boundary_edges", "non_manifold_edges", "degenerate_triangles")
+    defects = ("boundary_edges", "non_manifold_edges", "degenerate_triangles", "flipped_shells")
     report.update(
         source={k: v for k, v in source.items() if k != "meshes"},
         frame=audit.get("frame"),
@@ -104,7 +104,7 @@ def evidence(job, valid, skipped):
             row["silhouette"] = _silhouette_summary(path)
         if (path / "clash.json").exists():
             row["clash"] = clash.summary(read(path / "clash.json"))
-        for key in ("save_notice", "aids_notice"):
+        for key in ("save_notice", "aids_notice", "trial_notice"):
             if audit.get(key):
                 row[key] = audit[key]
         summary[s] = row

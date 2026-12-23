@@ -8,11 +8,14 @@ from hashlib import sha256
 import json
 import math
 from struct import iter_unpack
+from types import SimpleNamespace
 
 import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
+
+from clash_blender import Part
 
 
 GEOMETRY_NOTE = (
@@ -26,6 +29,58 @@ CONTACT_NOTE = (
     "the minimum bidirectional vertex-to-surface distance is a sampled upper bound. "
     "Edge-to-edge gaps can be smaller. This does not certify fit, penetration depth or motion."
 )
+
+
+def flipped_shells(bm):
+    """Count closed shells that face inward, or whose faces disagree about which side is out.
+
+    Edge counts stay clean in both cases. Open shells have no inside, so they are not judged.
+    A shell entirely inside an outward shell of the same mesh is the wall of a cavity."""
+    corners = {}
+    for loops in bm.calc_loop_triangles():
+        corners.setdefault(loops[0].face, []).append([loop.vert for loop in loops])
+    # Bevels and booleans can leave slivers far too small to see.
+    speck = 1e-6 * sum(face.calc_area() for face in bm.faces)
+    seen, outward, inward, mixed = set(), [], [], 0
+    for start in bm.faces:
+        if start in seen:
+            continue
+        seen.add(start)
+        shell, closed, agree = [start], True, True
+        for face in shell:  # Grows while neighbours are found.
+            for edge in face.edges:
+                closed = closed and len(edge.link_faces) == 2
+                agree = agree and edge.is_contiguous
+                for other in edge.link_faces:
+                    if other not in seen:
+                        seen.add(other)
+                        shell.append(other)
+        if not closed:
+            continue
+        triangles = [t for face in shell for t in corners[face]]
+        # Measure from the shell itself. Distance from the world origin would add rounding noise.
+        origin, area, volume = start.verts[0].co, 0.0, 0.0
+        for t in triangles:
+            a, b, c = (v.co - origin for v in t)
+            area += (b - a).cross(c - a).length / 2
+            volume += a.dot(b.cross(c)) / 6
+        if area < speck:
+            continue
+        if not agree:
+            mixed += 1
+        elif abs(volume) > 1e-6 * area ** 1.5:  # A folded flat sheet has no meaningful side.
+            (outward if volume > 0 else inward).append(triangles)
+    if not inward:
+        return mixed
+    walls = [_shell_part(t) for t in outward]
+    return mixed + sum(not any(all(wall.contains(v.co) for v in {v for t in shell for v in t}) for wall in walls)
+                       for shell in inward)
+
+
+def _shell_part(triangles):
+    index = {}
+    rows = [SimpleNamespace(vertices=[index.setdefault(v, len(index)) for v in t]) for t in triangles]
+    return Part(SimpleNamespace(vertices=list(index), loop_triangles=rows))
 
 
 def json_array(path):

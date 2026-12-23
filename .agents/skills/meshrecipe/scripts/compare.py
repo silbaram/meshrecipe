@@ -320,7 +320,7 @@ def audit_table(audits: list[dict]) -> str:
         else:
             count = (audit.get("source") or {}).get(key)
             if isinstance(count, int):
-                warn = count and key in {"non_manifold_edges", "degenerate_triangles"}
+                warn = count and key in {"non_manifold_edges", "degenerate_triangles", "flipped_shells"}
                 style = ' class="warn"' if warn else ""
                 return f"<td{style}>{count:,}</td>"
         return "<td>—</td>"
@@ -328,7 +328,7 @@ def audit_table(audits: list[dict]) -> str:
     rows = {
         "objects": "오브젝트", "vertices": "정점", "triangles": "삼각형",
         "non_manifold_edges": "비다양체 모서리", "boundary_edges": "경계 모서리",
-        "degenerate_triangles": "퇴화 삼각형", "clipping_risk": "잘림 가능성",
+        "degenerate_triangles": "퇴화 삼각형", "flipped_shells": "뒤집힌 면", "clipping_risk": "잘림 가능성",
         "roundtrip": "GLB 재입력", "materials": "단색 재질·투명도",
     }
     body = "".join(

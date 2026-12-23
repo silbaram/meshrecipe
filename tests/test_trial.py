@@ -150,6 +150,26 @@ class TrialTest(unittest.TestCase):
         self.put(self.work / "v01/clash.json", "{}")
         self.assertIn("retry", gate.collect(self.path)[1])
 
+    def test_review_sees_what_changed_after_the_last_trial(self):
+        lines = [f"step({i})" for i in range(9)]
+        self.put(self.work / "refine.py", "\n".join(lines))
+        job.trial(self.args)
+        # Line endings alone are not an edit.
+        (self.work / "refine.py").write_bytes("\r\n".join(lines).encode())
+        self.assertIsNone(job._after_trial(self.work, self.work / "refine.py"))
+        self.put(self.work / "refine.py", "\n".join(["step(0)", "fix()", "step(2)", "step(4)", "step(5)", "a()", "b()",
+                                                     "step(8)"]))
+        self.publish()
+        row = gate.evidence(self.path, *gate.collect(self.path))["candidates"]["retry"]
+        self.assertEqual(row["trial_notice"], "마지막 시험(trial-01) 뒤에 refine.py 수정  2, 4 앞 삭제, 6-7")
+        self.assertIn(row["trial_notice"], self.output.getvalue())
+
+    def test_untried_or_unchanged_script_has_no_notice(self):
+        self.assertIsNone(job._after_trial(self.work, self.work / "refine.py"))
+        job.trial(self.args)
+        self.publish()
+        self.assertNotIn("trial_notice", gate.evidence(self.path, *gate.collect(self.path))["candidates"]["retry"])
+
     def test_missing_aid_is_reported_and_keeps_the_candidate(self):
         self.broken = True
         self.publish()
