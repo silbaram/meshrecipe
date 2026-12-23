@@ -2,7 +2,7 @@
 
 [개요](../README.ko.md) · [빠른 시작](../사용법.md) · [English](en/index.md)
 
-MeshRecipe는 Blender에서 편집 가능한 하드서피스 모델을 만들고 검증하는 Codex 스킬입니다. 시안으로 새 모델을 만들거나 기존 모델을 가져와 필요한 단계부터 시작할 수 있습니다.
+MeshRecipe는 Blender에서 편집 가능한 하드서피스 모델을 만들고 검증하는 Codex·Claude Code용 스킬입니다. 시안으로 새 모델을 만들거나 기존 모델을 가져와 필요한 단계부터 시작할 수 있습니다.
 
 ## 처음 시작할 때
 
@@ -51,4 +51,4 @@ MeshRecipe는 Blender에서 편집 가능한 하드서피스 모델을 만들고
 
 저장소를 내려받은 뒤 루트 폴더에서 [테스트를 실행](testing.md)합니다. PowerShell 예시에서 쓰는 스킬 경로는 [설치 확인](../사용법.md#설치-확인)에서, 작업 경로는 [실행 준비](../.agents/skills/meshrecipe/references/run.md#준비)에서 설정합니다.
 
-[스킬 지침](../.agents/skills/meshrecipe/SKILL.md)과 일부 출력 항목은 한국어로 작성되어 있습니다. 첫 요청에 `$meshrecipe`를 명시하고 원하는 답변 언어를 지정할 수 있습니다.
+[스킬 지침](../.agents/skills/meshrecipe/SKILL.md)과 일부 출력 항목은 한국어로 작성되어 있습니다. 첫 요청에 `$meshrecipe`(Claude Code는 `/meshrecipe`)를 명시하고 원하는 답변 언어를 지정할 수 있습니다.

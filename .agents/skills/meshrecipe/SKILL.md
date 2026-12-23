@@ -19,17 +19,19 @@ description: "블렌더(Blender)에서 특정 사물을 3D로 제작·수정·�
 - **경량화**는 [용도별 예산](references/budget.md)을 따른다. 채택 작업은 `optimize --job`, [기존 정적 GLB](references/texture.md)는 형상을 유지하는 `optimize --glb`를 쓴다. 게임용 최적화 시 가동부·교체 부품·분류가 불확실한 부품을 분리 목록에 넣고 [고정 메시 병합](references/budget.md#고정-메시-병합)을 적용한다. 분리본과 함께 병합본 또는 생략 사유를 전달한다.
 - **자동 LOD·반복 배치·피벗·충돌체·엔진 출력**은 [게임용 패키지와 엔진 검증](references/game.md)을 따른다. 가동부와 축을 확인하고 분리형 GLB에 `game`을 실행한다. `--copies`와 `--instancing`은 엔진 프리셋 또는 Godot 출력에서만 쓴다. Unity·Unreal 자동 설정에는 별도 MR-Dev 템플릿을 쓴다. 엔진별 준비와 실측을 구분한다.
 - **게임 연결과 장면 검수**는 [기준점과 재질 대조](references/attachments.md), [그룹·치수·삼각형](references/groups.md), [부품 확대와 게임 캡처](references/views.md), [배치 접합과 회전 자세](references/scene.md) 중 해당 절차만 읽는다. 그룹 갱신 시 기존 설정 전체를 전달한다. 로더가 첫 마침표 앞 이름을 쓰면 `optimize`와 `game`에서 병합할 때마다 `--merge-static`에 `--merge-by-prefix`를 추가하고 접두사별 삼각형 수를 확인한다. 그룹 별칭이 있으면 첫 병합부터 `--groups`로 전달한다. 기준점을 내보냈다면 `verify-anchors`로 배포 버전을 확인한다.
-- 프로젝트 자동 선택을 요청한 경우에만 [프로젝트 규칙](assets/modeling-project.md)을 해당 `AGENTS.md`에 중복 없이 반영한다. 기존 지시와 전역 설정은 유지한다.
+- 프로젝트 자동 선택을 요청한 경우에만 [프로젝트 규칙](assets/modeling-project.md)을 프로젝트 지침 파일(Codex는 `AGENTS.md`, Claude Code는 `CLAUDE.md`)에 중복 없이 반영한다. 기존 지시와 전역 설정은 유지한다.
 
 ## 새 모델과 등록 모델의 변형
 
 1. [실행 절차](references/run.md)에 따라 `scripts/job.py doctor`로 환경을 확인한다. 시안과 원형이 모두 없으면 제작에 필요한 자료를 요청한다.
 2. 처음부터 만들거나 독립 비교를 요청하면 기존 자료를 검색·열람하지 않고 `--fresh`를 쓴다. 특정 ID를 지정하면 그 버전만 확인한다. 그 외에는 [모델 관리](references/library.md)에 따라 시안과 후보의 구조를 대조한다. 등록 생략은 `--no-library`로 별도 지정한다.
 3. [원화 분석](references/analyze.md) 기준으로 단순 외피와 반복 부품은 `simple`, 복잡한 단면·맞물림·정밀 치수는 `precision`을 고른다. 부품별 편집만으로 정밀 경로를 고르지 않는다. `start`에 사용자 지정 경로와 요청한 [예산](references/budget.md)을 반영한다. 정투영 시안에서 주요 부품 위치를 수치로 검수할 때는 [마스크와 기준점](references/run.md#준비)을 함께 지정한다. 검증 부품을 조립할 때는 초안 작성 전에 [조립 절차](references/parts.md)에 따라 `assembly.py seed`를 실행한다.
-4. `job.json`의 `analyst` → `agents` → `reviewer` 순으로 위임한다. 패키지 `roles/<name>.toml`의 지침과 추론 수준, 해당 작업·시안·참고 문서의 절대 경로, 요청 범위와 보존 대상을 전달한다. 지원하면 `spawn_agent`에 `fork_turns="none"`과 지정된 `reasoning_effort`를 쓴다. 위임할 수 없으면 각 단계를 직접 진행하고 `local`로 기록한다.
-5. 분석 결과를 `analysis.md`에 남긴다. 제작·보강 담당은 [제작 규약](references/modeling.md)을 따른다. 단계별 코드를 검토하고 백그라운드 Blender로 실행한다. 보강 담당은 [초안 일괄 조회](references/run.md#제작)로 시작하고 부족한 부품 정보만 추가 조회한다. 부분 수정은 편집 범위 밖의 메시를 가능한 첫 단계부터 잠그고 필요한 접합 쌍을 지정한다.
+4. `job.json`의 `analyst` → `agents` → `reviewer` 순으로 위임한다. 패키지 `roles/<name>.toml`의 지침과 추론 수준, 해당 작업·시안·참고 문서의 절대 경로, 요청 범위와 보존 대상을 전달한다. 앞 단계의 결과를 확인한 뒤 다음 역할을 호출한다. 위임하거나 추론 수준을 지정할 수 없으면 각 단계를 직접 진행하고 `local`로 기록한다.
+   - **Codex** · `spawn_agent`에 `fork_turns="none"`과 지정된 `reasoning_effort`를 쓴다.
+   - **Claude Code** · `Agent`를 역할마다 새로 호출하고 `subagent_type="general-purpose"`와 역할의 `model_reasoning_effort`와 같은 `effort`를 반드시 지정한다. 정밀 경로의 `retry`만 `high`로 낮추고 `run --executed-as high`로 기록한다. 앞선 대화를 이어받는 `fork`는 쓰지 않는다. 시안과 렌더는 `Read`로 직접 열어 확인하게 한다. 간단 경로와 분석·검수는 `run_in_background=false`로 실행한다. 정밀 경로의 제작·보강은 오래 걸리므로 대화형 세션에서는 `run_in_background=true`로 실행하고 예상 시간을 알린 뒤, 완료 알림을 받기 전에는 다음 단계로 넘어가지 않는다.
+5. 분석 결과를 `analysis.md`에 남긴다. 제작·보강 담당은 [제작 규약](references/modeling.md)을 따른다. 단계별 코드를 검토하고 백그라운드 Blender로 실행한다. 정밀 경로의 담당은 [시험 실행](references/run.md#시험-실행)으로 확인한 뒤 인계한다. 보강 담당은 [초안 일괄 조회](references/run.md#제작)로 시작하고 부족한 부품 정보만 추가 조회한다. 부분 수정은 편집 범위 밖의 메시를 가능한 첫 단계부터 잠그고 필요한 접합 쌍을 지정한다.
    정밀 모델에서 외곽만으로 판단하기 어려운 홈·조립 간격·곡면은 [근접 검수](references/hard_surface.md#근접-검수) 위치를 초안에서 정한다. 같은 위치에서 보강본을 비교하고 측정 결과와 근접 화면을 검수자에게 전달한다.
-6. 독립 검수자는 원화와 각 후보의 렌더, `inspect --compact` 결과를 [검수 형식](references/run.md#독립-검수와-채택)에 따라 대조한다. 마스크와 기준점이 있으면 면별 외곽과 부품 위치가 악화된 곳도 밝힌다. 검수에서 구체적인 수정이 필요할 때만 지적 부위와 접합 상대를 조회하고 최초 초안에 유효한 변경을 유지해 `retry`로 한 번 재보강한 뒤 다시 검수한다. `finish --choose auto`로 채택한다.
+6. 독립 검수자는 원화와 각 후보의 렌더, `inspect --compact` 결과를 [검수 형식](references/run.md#독립-검수와-채택)에 따라 대조한다. `clash`에 나온 가려진 부품과 새 관통도 확인한다. 마스크와 기준점이 있으면 면별 외곽과 부품 위치가 악화된 곳도 밝힌다. 검수에서 구체적인 수정이 필요할 때만 지적 부위와 접합 상대를 조회하고 최초 초안에 유효한 변경을 유지해 `retry`로 한 번 재보강한 뒤 다시 검수한다. `finish --choose auto`로 채택한다.
 
 ## 전달
 

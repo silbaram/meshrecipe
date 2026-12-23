@@ -1,5 +1,6 @@
-"""Codex delegates modeling. This runner manages reusable sources, Blender and QA."""
+"""The coordinating agent delegates modeling. This runner manages reusable sources, Blender and QA."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -12,6 +13,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import budget
 import batch
+import board
+import clash
 import game
 import game_parts
 import group_inspect
@@ -35,6 +38,9 @@ from records import (REFERENCE_VIEWS, ROUTES, SCRIPTS, SKILL, STAGES, checked_au
 
 AGENTS = SKILL / "roles"
 LABEL = {"low": "Light", "medium": "Medium", "high": "High", "xhigh": "xHigh"}
+# A repair round edits a short list of named defects, so one step less effort is accepted.
+RETRY_EFFORT = {"xhigh": "high"}
+TRIALS = 3
 
 
 def role(name):
@@ -399,15 +405,128 @@ def _compare_candidate(job, spec, target, audit, parent, label):
                     "--labels", base_label, label, "--out", str(target / "compare.html")], check=True)
 
 
+def _aids(job, spec, stage, target, exe):
+    """Reviewing aids. A failure is recorded, since the verified candidate itself is unaffected."""
+    folders = {stage: target}
+    if stage != "base":
+        # The previous stage is enough here. Its own board already shows it next to the draft.
+        previous = STAGES[STAGES.index(stage) - 1]
+        folders = {previous: result(job, previous)[0], stage: target}
+    tasks = {"나란히 보기": lambda: board.views(job, spec, folders, target / "board", exe, invoke)}
+    if stage != "base":
+        tasks["겹침 비교"] = lambda: clash.measure(result(job, "base")[0], target, target / "clash.json", exe, invoke)
+    done, failed = {}, []
+    with ThreadPoolExecutor() as pool:
+        for name, future in {name: pool.submit(task) for name, task in tasks.items()}.items():
+            try:
+                done[name] = future.result()
+            except (ValueError, KeyError, OSError) as err:
+                failed.append(f"{name} 생략  {str(err).splitlines()[0]}")
+    return done, failed
+
+
+def _closeups(job, checks, base, target, exe):
+    """Measure the draft and the trial with the same cameras and rays."""
+    plan = read(checks, unique=True)
+    surface.validate(plan)
+    if any(map(surface.grouped, plan["views"])):
+        return dict(note="부품별 자동 구도는 surface 명령으로 확인합니다.")
+    folders = {name: target / f"closeup-{name}" for name in ("base", "trial")}
+
+    def shoot(name, source):
+        folders[name].mkdir()
+        invoke(exe, SCRIPTS / "surface_blender.py", [source / "review/model.glb", checks, folders[name]],
+               target, target / f"closeup-{name}.log")
+        return read(folders[name] / "measurements.json")["rows"]
+    with ThreadPoolExecutor() as pool:
+        before, after = pool.map(shoot, folders, (base, target))
+    surface.validate_rows(plan, after, "trial")
+    rows = [dict(name=b["name"], status=[a["status"], b["status"]],
+                 values=[[round(v, 2) for v in r["values"]] for r in (a, b)]) for a, b in zip(before, after)]
+    return dict(rows=rows, **board.closeups(folders, len(plan["views"]), target / "closeups", exe, invoke))
+
+
+def _trial_scores(job, spec, base, target):
+    if not spec.get("masks"):
+        return None
+    marks = job / "masks/landmarks.json"
+    folder = target if base is None else base
+    full = silhouette.compare(job / "masks", folder / "review", target / "review",
+                              landmarks=marks if "masks/landmarks.json" in spec.get("inputs", {}) else None)
+    scores = dict(mean=round(full["refined_iou"], 4), warnings=full["warnings"],
+                  views={v: round(r["refined_iou"], 4) for v, r in full["views"].items()})
+    if base is not None:
+        scores["change"] = {v: round(r["delta"], 4) for v, r in full["views"].items()}
+        scores["change"]["mean"] = round(full["delta"], 4)
+    if "landmarks" in full:
+        points = sorted(full["landmarks"]["points"], key=lambda p: -p["refined_error_px"])
+        scores["landmarks_px"] = [dict(view=p["view"], name=p["name"], error=round(p["refined_error_px"], 1),
+                                       change=round(p["delta_px"], 1)) for p in points[:5]]
+    return scores
+
+
+def trial(args):
+    """Build and check a draft of the stage script without publishing a candidate."""
+    job, stage = args.job, args.stage
+    spec = checked_spec(job)
+    _check_attempt(job, stage, False)
+    work = job / stage
+    is_base = stage == "base"
+    script = "base.py" if is_base else "refine.py"
+    if not (work / script).is_file():
+        raise ValueError(f"{work} 폴더에 {script}가 필요합니다.")
+    count = len(list(work.glob("trial-*/trial.json"))) + 1
+    if count > TRIALS and not (args.extra or "").strip():
+        raise ValueError(f"시험 {TRIALS}회를 마쳤습니다. 남은 차이를 handoff.md에 적고 인계하세요. "
+                         "꼭 필요한 시험이면 --extra에 이유를 적으세요.")
+    base = None if is_base else result(job, "base")[0]
+    previous = result(job, "refined")[0] if stage == "retry" else base
+    checks = args.checks or (job / "checks.json" if (job / "checks.json").is_file() else None)
+    reviewed = _review_inputs(args, previous)
+    exe = blender_exe()
+    # Failed builds keep their folder and log, but do not use up a trial.
+    number = max((int(p.name[6:]) for p in work.glob("trial-*") if p.name[6:].isdecimal()), default=0) + 1
+    target = work / f"trial-{number:02d}"
+    target.mkdir()
+    copy(work / script, target / script)
+    review_args, _ = _prepare_review(args, spec, target, base, reviewed)
+    blend = _build_model(exe, target, script, base, spec.get("inputs", {}))
+    invoke(exe, SCRIPTS / "review.py", ["--blend", blend, "--out", target / "review", *review_args],
+           target, target / "review.log")
+    audit = read(target / "review/audit.json")
+    source = audit["source"]
+    info = dict(trial=f"{count}/{TRIALS}", folder=str(target),
+                totals={k: v for k, v in source.items() if k not in ("meshes", "bounds")}, warnings=audit["warnings"])
+    if args.extra:
+        info["extra"] = args.extra
+    with ThreadPoolExecutor() as pool:
+        scores = pool.submit(_trial_scores, job, spec, base, target)
+        details = pool.submit(_closeups, job, checks, base, target, exe) if checks and base else None
+        done, failed = _aids(job, spec, stage, target, exe)
+        info["silhouette"] = scores.result()
+        if details:
+            info["closeups"] = details.result()
+    info.update(clash=done.get("겹침 비교"), boards=done.get("나란히 보기"))
+    if failed:
+        info["notice"] = failed
+    info = {k: v for k, v in info.items() if v is not None}
+    write(target / "trial.json", info)
+    print(json.dumps(info, ensure_ascii=False, separators=(",", ":")))
+
+
 def run(args):
     job, stage = args.job, args.stage
     spec = checked_spec(job)
     work = job / stage
     is_base = stage == "base"
     agent = spec["agents"][0 if is_base else 1]
-    if args.executed_as != "local" and args.executed_as != agent["effort"]:
+    allowed = {"local", agent["effort"]}
+    if stage == "retry":
+        allowed.add(RETRY_EFFORT.get(agent["effort"], agent["effort"]))
+    if args.executed_as not in allowed:
         raise ValueError("요청한 에이전트의 추론 설정이 계획과 다릅니다.")
-    label = agent["label"] if args.executed_as != "local" else f"직접 실행 ({stage})"
+    label = (f"직접 실행 ({stage})" if args.executed_as == "local"
+             else agent["label"] if args.executed_as == agent["effort"] else LABEL[args.executed_as])
     if stage == "retry":
         label += " · 재보강"
     record = _check_attempt(job, stage, args.recover)
@@ -444,6 +563,7 @@ def run(args):
     audit = checked_audit(target, require_pair=True)
     if not is_base:
         _compare_candidate(job, spec, target, audit, parent, label)
+    aids, failed = _aids(job, spec, stage, target, exe)
     if checked_spec(job) != spec:
         raise ValueError("제작 중 작업 설정이 변경됐습니다.")
     if "tri_budget" in spec:
@@ -463,14 +583,19 @@ def run(args):
     notice = {}
     if thumbnail_failed(target):
         notice["save_notice"] = "모델 저장 성공 · Blender 썸네일 저장 실패"
+    if failed:
+        notice["aids_notice"] = failed
     write(record, dict(run=target.name, label=label, requested=args.executed_as, hashes=hashes, **notice,
                        material_review=material_check.VERSION,
                        base_sha256=None if is_base else digest(base / "model.blend"),
                        base_receipt_sha256=base_receipt_sha),
           replace=args.recover)
     print(target)
-    if notice:
-        print(notice["save_notice"])
+    for text in (notice.get("save_notice"), *failed):
+        if text:
+            print(text)
+    for info in aids.values():
+        print(json.dumps(info, ensure_ascii=False))
     print(json.dumps({k: v for k, v in audit["source"].items() if k != "meshes"}, ensure_ascii=False))
     print(audit["warnings"])
 
@@ -653,7 +778,7 @@ def main():
     scene_review.arguments(commands)
     material_compare.arguments(commands)
     surface.arguments(commands)
-    for name, func in (("start", start), ("run", run), ("inspect", None), ("finish", finish),
+    for name, func in (("start", start), ("trial", trial), ("run", run), ("inspect", None), ("finish", finish),
                        ("optimize", optimize)):
         p = commands.add_parser(name)
         p.set_defaults(action=func)
@@ -696,12 +821,16 @@ def main():
             p.add_argument("--from-code", action="store_true")
             p.add_argument("--masks", type=Path)
             p.add_argument("--landmarks", type=Path, help="마스크별 부품 이름과 기준점 좌표가 담긴 JSON")
-        elif name == "run":
+        elif name in ("trial", "run"):
             p.add_argument("--stage", choices=STAGES, required=True)
-            p.add_argument("--executed-as", choices=[*LABEL, "local"], required=True)
             p.add_argument("--size", type=int, default=960)
             p.add_argument("--padding", type=float, default=1.1)
-            p.add_argument("--recover", action="store_true")
+            if name == "trial":
+                p.add_argument("--checks", type=Path, help="근접 검사 JSON (기본값은 작업 폴더의 checks.json)")
+                p.add_argument("--extra", metavar="이유", help=f"시험 {TRIALS}회를 넘겨야 하는 이유")
+            else:
+                p.add_argument("--executed-as", choices=[*LABEL, "local"], required=True)
+                p.add_argument("--recover", action="store_true")
             p.add_argument("--lock", action="append", default=[])
             p.add_argument("--anchor", action="append", help="anchors.json에 저장할 Empty 이름, 반복 가능")
             for key in ("locks", "contacts"):

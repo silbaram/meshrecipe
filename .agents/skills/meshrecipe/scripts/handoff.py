@@ -3,6 +3,7 @@ import json
 import math
 import tomllib
 
+import board
 import quality_gate
 import silhouette
 import surface
@@ -91,6 +92,8 @@ def brief(job, requested=(), ground_z=None, details=None):
     images.extend(str(run / "review" / f"{view}.png") for view in VIEWS)
     if details is not None:
         summary["surface"] = _closeups(details, hashes, meshes, selected, images)
+    if boards := board.found(run / "board"):
+        summary["boards"] = boards
     missing = sorted(selected - meshes.keys())
     if missing:
         raise ValueError(f"초안에 없는 메시 이름  {missing}")

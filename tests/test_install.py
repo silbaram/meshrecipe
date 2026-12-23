@@ -9,15 +9,15 @@ import tempfile
 import unittest
 
 if __package__:
-    from .skill_discovery import observe
+    from .skill_discovery import observe, observe_claude
 else:
-    from skill_discovery import observe
+    from skill_discovery import observe, observe_claude
 
 SKILL = Path(__file__).resolve().parents[1] / ".agents/skills/meshrecipe"
 
 
 class DiscoveryTest(unittest.TestCase):
-    """Offline event fixtures. Only the separate live probe calls Codex."""
+    """Offline event fixtures. Only the separate live probe calls Codex or Claude Code."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -95,6 +95,54 @@ class DiscoveryTest(unittest.TestCase):
             self.assertIsNone(observe(events, self.target)[0])
 
 
+class ClaudeDiscoveryTest(unittest.TestCase):
+    """Offline stream-json fixtures for the same verdicts."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.target = Path(tmp.name).resolve() / "시험 프로젝트/.claude/skills/meshrecipe/SKILL.md"
+        self.target.parent.mkdir(parents=True)
+        self.body = "# MeshRecipe\nfirst\nlast"
+        self.target.write_text(f"---\nname: meshrecipe\n---\n\n{self.body}\n", encoding="utf-8")
+        self.end = dict(type="result", subtype="success", is_error=False, result="계획")
+
+    def call(self, name="Skill", **arguments):
+        block = dict(type="tool_use", id="toolu_1", name=name, input=arguments or dict(skill="meshrecipe"))
+        return dict(type="assistant", message=dict(content=[block]))
+
+    def loaded(self, body=None, folder=None, synthetic=True):
+        text = f"Base directory for this skill: {folder or self.target.parent}\n\n{body or self.body}"
+        return dict(type="user", isSynthetic=synthetic, message=dict(content=[dict(type="text", text=text)]))
+
+    def result(self, *events):
+        return observe_claude(events, self.target)
+
+    def test_verified_load(self):
+        for body in (self.body, self.body.replace("\n", "\r\n"), self.body + "\n\nARGUMENTS: 공구함"):
+            with self.subTest(body=body):
+                read, answer, proof = self.result(self.call(), self.loaded(body), self.end)
+                self.assertIs(read, True)
+                self.assertEqual(answer, "계획")
+                self.assertEqual(proof["matched_path"], str(self.target.parent))
+
+    def test_no_load(self):
+        self.assertEqual(self.result(self.end), (False, "계획", None))
+        other = self.call(skill="blender-image-to-3d")
+        self.assertIs(self.result(other, self.loaded(folder="C:/other"), self.end)[0], False)
+
+    def test_inconclusive_evidence(self):
+        elsewhere = self.target.parents[3] / "other/meshrecipe"
+        for events in ([self.call(), self.end], [self.call(), self.loaded(self.body[:-2]), self.end],
+                       [self.call(), self.loaded(self.body + "stale"), self.end],
+                       [self.call(), self.loaded(folder=elsewhere), self.end],
+                       [self.call(), self.loaded(synthetic=False), self.end],
+                       [self.call("Read", file_path=str(self.target)), self.end],
+                       [self.call(), self.loaded()], [self.call(), self.loaded(), dict(self.end, is_error=True)]):
+            with self.subTest(events=events):
+                self.assertIsNone(self.result(*events)[0])
+
+
 class InstallTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -122,7 +170,8 @@ class InstallTest(unittest.TestCase):
         self.assertIn("END OF TERMS AND CONDITIONS",
                       (licenses / "GPL-3.0-or-later.txt").read_text(encoding="utf-8"))
         self.assertTrue((self.skill / "LICENSING.md").is_file())
-        for name in ("assembly_base.py", "reuse_base.py", "surface_blender.py"):
+        for name in ("assembly_base.py", "reuse_base.py", "surface_blender.py",
+                     "clash_blender.py", "board_blender.py"):
             self.assertIn("# SPDX-License-Identifier: GPL-3.0-or-later",
                           (self.skill / "scripts" / name).read_text(encoding="utf-8"))
 

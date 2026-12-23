@@ -60,6 +60,13 @@ class SurfaceTest(unittest.TestCase):
 
     def measure(self, problem=None):
         def invoke(exe, script, args, temp, log):
+            if script.name == "board_blender.py":
+                if problem == "board":
+                    raise ValueError("이미지를 읽지 못했습니다.")
+                for item in read(args[0])["boards"]:
+                    self.joined = [Path(path).parent.name for path in item["renders"]]
+                    write_png(Path(item["out"]), (4,2), lambda x,y: bytes([0,0,0,255]))
+                return
             src, checks, out = args
             rows = [dict(name=r["name"], kind=r["kind"], values=[], status="unresolved", note="가림")
                     for r in read(checks)["checks"]]
@@ -82,6 +89,18 @@ class SurfaceTest(unittest.TestCase):
             if problem == "crop" and out.name == "refined":
                 write_png(out/"01.png", (2,1), lambda x,y: bytes([0,0,0,255]))
         surface.run(self.args, lambda: "blender", invoke)
+
+    def test_candidates_are_also_joined_side_by_side(self):
+        self.measure()
+        self.assertEqual(self.joined, ["base", "refined"])
+        self.assertTrue((self.args.out/"board/01.png").is_file())
+        self.assertIn("(board/01.png)", (self.args.out/"report.md").read_text(encoding="utf-8"))
+
+    def test_measurements_survive_a_missing_board(self):
+        self.measure("board")
+        self.assertTrue((self.args.out/"surface.json").is_file())
+        self.assertNotIn("(board/", (self.args.out/"report.md").read_text(encoding="utf-8"))
+        self.assertIn("나란히 보기 생략", sys.stdout.getvalue())
 
     def test_unresolved_is_not_a_pass(self):
         self.measure()

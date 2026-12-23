@@ -2,6 +2,8 @@
 from hashlib import sha256
 import json
 
+import board
+import clash
 import material_check
 from records import ROUTES, STAGES, VIEWS, delivery_sources, digest, read, result
 
@@ -100,9 +102,15 @@ def evidence(job, valid, skipped):
                    contacts=audit.get("contacts", []), geometry_checked=rt.get("geometry_checked_parts"))
         if (path / "silhouette.json").exists():
             row["silhouette"] = _silhouette_summary(path)
-        if audit.get("save_notice"):
-            row["save_notice"] = audit["save_notice"]
+        if (path / "clash.json").exists():
+            row["clash"] = clash.summary(read(path / "clash.json"))
+        for key in ("save_notice", "aids_notice"):
+            if audit.get(key):
+                row[key] = audit[key]
         summary[s] = row
+        images = board.found(path / "board")
+        if images:
+            row["boards"] = images
     return dict(evidence=fingerprint, candidates=summary, excluded=skipped)
 
 

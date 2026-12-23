@@ -2,7 +2,7 @@
 
 [Documentation](index.md) · [한국어](../../.agents/skills/meshrecipe/SKILL.md)
 
-Codex interprets the request, writes the Blender Python, and reviews the images. The bundled Python runner manages files, starts Blender in the background, and records measurements. Running `job.py start` alone prepares a job. The modeling scripts still need an author.
+Codex or Claude Code interprets the request, writes the Blender Python, and reviews the images. The bundled Python runner manages files, starts Blender in the background, and records measurements. Running `job.py start` alone prepares a job. The modeling scripts still need an author.
 
 ## Start at the requested step
 
@@ -27,11 +27,11 @@ Identify confirmed dimensions, assumptions, and uncertain surfaces. Choose the a
 | `simple` | Crate, case, repeated hardware | Medium | Light (`low`) | Medium | Medium |
 | `precision` | Interlocking plates, complex sections, tightly fitted robotics | High | High | xHigh | High |
 
-The labels describe reasoning effort. A request for separately editable parts can fit either route. A [geometry budget](budget.md) controls a different property, the exported triangle count. Honor explicit choices and record the reason for the [route](analyze.md).
+The labels describe reasoning effort. A request for separately editable parts can fit either route. A [geometry budget](budget.md) controls a different property, the exported triangle count. Honor explicit choices and record the reason for the [route](analyze.md). A `precision` retry repairs a short list of findings, so Claude Code runs it at High.
 
 [Run `job.py start`](run.md) with a new job path, the reference, and the selected route. Include any requested budget, masks, and landmarks. The runner creates the job directory. Save the analysis in its `analysis.md` file.
 
-The coordinator reads the analyst, builder, and reviewer assignments from `job.json`. Each role has instructions in `roles/<name>.toml`. Where supported, Codex delegates each stage with its specified effort and a fresh context, passing the job and reference paths, relevant instructions, edit scope, and locks. Without delegation the coordinator performs those steps directly and records `local`. The runner's `--executed-as` option records how the work ran.
+The coordinator reads the analyst, builder, and reviewer assignments from `job.json`. Each role has instructions in `roles/<name>.toml`. Where supported, the coordinator delegates each stage with its specified effort and a fresh context, passing the job and reference paths, relevant instructions, edit scope, and locks. Without delegation the coordinator performs those steps directly and records `local`. The runner's `--executed-as` option records how the work ran.
 
 ## 3. Build and refine
 

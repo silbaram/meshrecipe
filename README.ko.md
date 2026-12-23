@@ -4,7 +4,7 @@
 
 ![MeshRecipe v1.1은 시안을 Blender에서 편집 가능한 모델로 만듭니다. 위 모델은 이 스킬로 제작한 사족 점검 로봇 IBEX-04입니다.](docs/images/ibex-04.jpg)
 
-MeshRecipe는 하드서피스 모델링을 위한 Codex 스킬입니다. 제품 사진이나 스케치, 4면 시안을 첨부하면 Codex가 Blender용 Python 코드를 작성해 초안을 만들고 시안과 대조하며 보강합니다. 편집 가능한 `.blend` 파일과 제작에 사용한 Python 스크립트, Blender에서 다시 불러와 검증한 정적 GLB를 받을 수 있습니다.
+MeshRecipe는 Codex와 Claude Code에서 쓰는 하드서피스 모델링 스킬입니다. 제품 사진이나 스케치, 4면 시안을 첨부하면 에이전트가 Blender용 Python 코드를 작성해 초안을 만들고 시안과 대조하며 보강합니다. 편집 가능한 `.blend` 파일과 제작에 사용한 Python 스크립트, Blender에서 다시 불러와 검증한 정적 GLB를 받을 수 있습니다.
 
 > **$meshrecipe** 첨부한 시안을 보고 이 장비 케이스를 만들어 줘. 뚜껑과 걸쇠, 손잡이는 각각 편집할 수 있게 나누고 손잡이 홈은 10 mm 깊이로 파 줘. 초안과 보강본을 같은 구도로 보여 준 다음 GLB를 다시 불러와 홈 깊이를 확인해 줘.
 
@@ -32,23 +32,31 @@ MeshRecipe는 하드서피스 모델링을 위한 Codex 스킬입니다. 제품 
 
 ## 설치
 
-Codex, Git, 설치용 Node.js 22.20 이상, Python 3.11 이상, Blender가 필요합니다. Windows에서 Blender 5.2.2 LTS와 `skills` 1.10.1로 검증했습니다. Blender는 백그라운드에서 실행됩니다. Blender MCP 연결과 비공개 예제 모델 라이브러리 이용은 선택 사항입니다.
+Codex 또는 Claude Code, Git, 설치용 Node.js 22.20 이상, Python 3.11 이상, Blender가 필요합니다. Windows에서 Blender 5.2.2 LTS와 `skills` 1.10.1로 검증했습니다. Blender는 백그라운드에서 실행됩니다. Blender MCP 연결과 비공개 예제 모델 라이브러리 이용은 선택 사항입니다.
 
 두 가지 설치 방법 중 하나를 고르세요. **현재 프로젝트**에서만 쓰려면 해당 폴더에서 아래 명령을 실행하세요.
 
 ```sh
+# Codex
 npx skills add silbaram/meshrecipe --skill meshrecipe -a codex
+# Claude Code
+npx skills add silbaram/meshrecipe --skill meshrecipe -a claude-code
 ```
 
 **사용자 계정의 모든 프로젝트**에서 쓰려면 `-g`를 붙이세요.
 
 ```sh
+# Codex
 npx skills add silbaram/meshrecipe --skill meshrecipe -a codex -g
+# Claude Code
+npx skills add silbaram/meshrecipe --skill meshrecipe -a claude-code -g
 ```
 
-Codex에서 프로젝트를 열고 `job.py doctor`를 실행해 달라고 요청하세요. Blender 경로와 출력 폴더, 역할 8개가 표시되는지 확인하세요. 직접 확인하는 방법과 `BLENDER_EXE` 설정은 [빠른 시작](사용법.md)을 참고하세요.
+둘 다 쓰려면 한 명령에 `-a codex -a claude-code`를 지정하세요. 두 도구가 스킬 폴더 하나를 함께 씁니다.
 
-시안을 첨부하고 위 예시처럼 요청해 보세요. 파일을 변경하지 않고 계획이나 검토만 요청할 수도 있습니다. 모델을 제작할 때는 설계의 복잡도에 따라 단계별 추론 강도를 정합니다.
+Codex나 Claude Code에서 프로젝트를 열고 `job.py doctor`를 실행해 달라고 요청하세요. Blender 경로와 출력 폴더, 역할 8개가 표시되는지 확인하세요. 직접 확인하는 방법과 `BLENDER_EXE` 설정은 [빠른 시작](사용법.md)을 참고하세요.
+
+시안을 첨부하고 위 예시처럼 요청해 보세요. Claude Code에서는 `$meshrecipe` 대신 `/meshrecipe`를 입력하세요. 파일을 변경하지 않고 계획이나 검토만 요청할 수도 있습니다. 모델을 제작할 때는 설계의 복잡도에 따라 단계별 추론 강도를 정합니다.
 
 | 경로 | 대표 사례 | 분석 | 초안 | 보강 | 독립 검수 |
 | --- | --- | --- | --- | --- | --- |

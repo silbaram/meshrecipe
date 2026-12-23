@@ -17,6 +17,8 @@ import zlib
 
 VIEWS = {"front": [0, -1, 0], "left": [1, 0, 0], "right": [-1, 0, 0], "back": [0, 1, 0]}
 THRESHOLD = bytes([0] * 128 + [1] * 128)
+# Reports show 0.01 percentage points. Smaller losses are pixel sampling noise.
+MIN_LOSS = 1e-4
 
 
 def _png_data(path, alpha_only):
@@ -319,7 +321,7 @@ def compare(masks, base, refined, legacy_rgb=False, landmarks=None):
         target, alignment = align(ref, a)
         row = scores(iou(target, a), iou(target, b))
         rows[view] = dict(**row, alignment=alignment, refined_box=b.box)
-        if row["delta"] < 0:
+        if row["delta"] <= -MIN_LOSS:
             warnings.append(f"{view}: silhouette IoU decreased ({row['delta']:+.8f})")
     a, b = [sum(row[k] for row in rows.values()) / len(rows) for k in ("base_iou", "refined_iou")]
     report = dict(**scores(a, b), views=rows, warnings=warnings, render_mode=mode,

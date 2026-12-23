@@ -265,7 +265,8 @@ def require_outputs(root, stage, spec, hashes):
         required.add("compare.html")
         if spec.get("masks"):
             required.add("silhouette.json")
-    for name in ("silhouette.json", "contacts.json", "locks.json", "reuse/model.blend", "reuse/parts.json"):
+    for name in ("silhouette.json", "contacts.json", "locks.json", "reuse/model.blend", "reuse/parts.json",
+                 "clash.json"):
         if (root / name).exists():
             required.add(name)
     if stage == "base" and ((root / "parts").exists() or (root / "recipe.lock.json").exists()):
@@ -297,6 +298,7 @@ def result(job, stage):
     verify(root, receipt["hashes"])
     audit = checked_audit(root, legacy="material_review" not in receipt)
     verify_review_hashes(audit, receipt["hashes"])
-    if receipt.get("save_notice"):
-        audit["save_notice"] = receipt["save_notice"]
+    for key in ("save_notice", "aids_notice"):
+        if receipt.get(key):
+            audit[key] = receipt[key]
     return root, receipt["label"], audit

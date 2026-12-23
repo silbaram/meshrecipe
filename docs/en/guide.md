@@ -6,35 +6,42 @@ This walkthrough builds a field case from a reference, checks the exported model
 
 ## 1. Install in the project
 
-You need Codex, Git, Node.js 22.20 or later, Python 3.11 or later, and Blender. The recorded Windows setup used Blender 5.2.2 LTS and `skills` 1.10.1. The Python runner uses the standard library. You can leave Blender closed.
+You need Codex or Claude Code, Git, Node.js 22.20 or later, Python 3.11 or later, and Blender. The recorded Windows setup used Blender 5.2.2 LTS and `skills` 1.10.1. The Python runner uses the standard library. You can leave Blender closed.
 
 From the folder where you will use MeshRecipe, choose **one** installation method. You can complete this walkthrough using your own reference without access to the private example model library.
 
 **This project only**
 
 ```sh
+# Codex
 npx skills add silbaram/meshrecipe --skill meshrecipe -a codex
+# Claude Code
+npx skills add silbaram/meshrecipe --skill meshrecipe -a claude-code
 ```
 
 **All projects for this user**
 
 ```sh
+# Codex
 npx skills add silbaram/meshrecipe --skill meshrecipe -a codex -g
+# Claude Code
+npx skills add silbaram/meshrecipe --skill meshrecipe -a claude-code -g
 ```
 
-If you already have a local checkout, replace `silbaram/meshrecipe` with its quoted absolute path. Run the installer from a different working folder. Eight role definitions ship with the skill. You do not need to replace your Codex configuration.
+To use both, pass `-a codex -a claude-code` in one command. Both tools then share a single skill folder.
+
+If you already have a local checkout, replace `silbaram/meshrecipe` with its quoted absolute path. Run the installer from a different working folder. Eight role definitions ship with the skill. You do not need to replace your Codex or Claude Code configuration.
 
 ## 2. Check the environment
 
-Open the working folder in Codex and ask it to run `job.py doctor`. To check manually on Windows, run this from the project root.
+Open the working folder in Codex or Claude Code and ask it to run `job.py doctor`. To check manually on Windows, run this from the project root.
 
 ```powershell
 $env:PYTHONUTF8 = '1'
-$skillRoot = Join-Path $PWD '.agents/skills/meshrecipe'
-if (-not (Test-Path "$skillRoot/SKILL.md")) {
-    $skillRoot = Join-Path $HOME '.agents/skills/meshrecipe'
-}
-if (-not (Test-Path "$skillRoot/SKILL.md")) {
+$skillRoot = "$PWD", "$HOME" | ForEach-Object { "$_/.agents", "$_/.claude" } |
+    ForEach-Object { "$_/skills/meshrecipe" } |
+    Where-Object { Test-Path "$_/SKILL.md" } | Select-Object -First 1
+if (-not $skillRoot) {
     throw 'Set $skillRoot to the installed folder containing SKILL.md.'
 }
 $s = Join-Path $skillRoot 'scripts'
@@ -50,15 +57,15 @@ If the log reports a thumbnail error, run `python -B $runner doctor --check-thum
 
 ## 3. Attach a reference
 
-Use one image, a sheet with multiple views, or separate front, left, right, and rear images. State a known dimension if scale matters. Mention any conflicting views and say which one to trust. For a first run, paste this into Codex with your image attached.
+Use one image, a sheet with multiple views, or separate front, left, right, and rear images. State a known dimension if scale matters. Mention any conflicting views and say which one to trust. For a first run, paste this into Codex with your image attached. In Claude Code, type `/meshrecipe` wherever this guide shows `$meshrecipe`.
 
 > $meshrecipe Build the field case in the attached photo in Blender. Treat the outside width as 600 mm. Make the lid, handle, and both latches separately editable. The handle recess should be 10 mm deep. Keep the colors flat. Show the first pass and the revision from the same cameras. Reimport the GLB and report the measured depth and any assumptions in English.
 
-Codex analyzes the reference, writes and runs Blender Python, and reviews the result. A single photo leaves the back and hidden surfaces uncertain. Ask for a plan first if those choices matter.
+The agent analyzes the reference, writes and runs Blender Python, and reviews the result. A single photo leaves the back and hidden surfaces uncertain. Ask for a plan first if those choices matter.
 
 > $meshrecipe Plan the part breakdown for this case. Flag dimensions you cannot infer. Stop before creating files.
 
-Use `$meshrecipe` explicitly if Codex misses the request. The packaged instructions are in Korean. You can ask for an English explanation. An [optional rule](project-rule.md) can help with repeated requests in one project.
+Use `$meshrecipe` explicitly if the agent misses the request. The packaged instructions are in Korean. You can ask for an English explanation. An [optional rule](project-rule.md) can help with repeated requests in one project.
 
 ## 4. Inspect the selected output
 

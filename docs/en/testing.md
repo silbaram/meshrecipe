@@ -30,6 +30,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python te
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_reuse.py -- runs-test-reuse
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_geometry.py -- runs-test-geometry
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_surface.py
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_review_aids.py
 python -B tests/blender_parts.py
 ```
 
@@ -41,19 +42,22 @@ python -B tests/blender_catalog.py "/absolute/path/to/model-repository" "/absolu
 
 The [desktop tests](desktop.md) require separate tools. Blender checks alone cannot establish engine behavior.
 
-## Optional Codex discovery test
+## Optional skill discovery test
 
 ```sh
 python -B tests/skill_discovery.py new-discovery-run
 python -B tests/skill_discovery.py new-guided-run --project-guide
+python -B tests/skill_discovery.py new-claude-run --cli claude
 ```
 
-Each run copies the skill to an isolated project and sends ten Korean requests in separate, read-only Codex CLI sessions. The second command also adds the [project rule](project-rule.md) inside its test project. These runs require sign-in, consume model usage, and are separate from unit tests. They do not measure English prompt discovery.
+Each run copies the skill to an isolated project and sends ten Korean requests in separate, read-only Codex CLI sessions. Pass `--cli claude` to use Claude Code, which runs up to four sessions at a time. The second command also adds the [project rule](project-rule.md) inside its test project. These runs require sign-in, consume model usage, and are separate from unit tests. They do not measure English prompt discovery.
 
 | JSON `read` | Interpretation |
 | --- | --- |
 | `true` | A completed response contains evidence that the same successful command used the test project's `SKILL.md` path and returned its full contents. |
 | `false` | No evidence of a read was found. |
 | `null` | Inconclusive. A different copy, partial output, or failed command may be involved. Keep this category separate. |
+
+For Claude Code, the evidence is a `Skill` tool call that loaded the full instructions from the test project's skill folder.
 
 Inspect `read_event` for the command, exit code, path and content matches, and SHA-256 hashes of the document and command output. Hashes normalize the UTF-8 BOM and line endings. Reading multiple files together can change the output hash. Review `answer` as well. A successful read alone says nothing about response quality, and discovery can vary between runs.

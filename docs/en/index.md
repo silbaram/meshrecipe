@@ -2,14 +2,14 @@
 
 [Overview](../../README.md) · [Quickstart](guide.md) · [한국어](../index.md)
 
-MeshRecipe is a Codex skill for building and checking editable hard-surface models in Blender. Start with a reference image or bring an existing model. You can pick up at any stage.
+MeshRecipe is a Codex and Claude Code skill for building and checking editable hard-surface models in Blender. Start with a reference image or bring an existing model. You can pick up at any stage.
 
 ## Start here
 
 | I want to… | Read |
 | --- | --- |
 | Install the skill and make a first model | [Quickstart](guide.md) |
-| Understand what Codex does at each stage | [Workflow and reasoning effort](workflow.md) |
+| Understand what the agent does at each stage | [Workflow and reasoning effort](workflow.md) |
 | See actual results and limitations | [Validation results and v1.2 changes](roadmap.md) |
 | Make the skill easier to discover in one project | [Optional project rule](project-rule.md) |
 

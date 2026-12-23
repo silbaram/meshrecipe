@@ -4,7 +4,7 @@
 
 ![MeshRecipe v1.1 turns reference images into editable Blender models. IBEX-04 is a four-legged inspection robot built with the skill.](docs/images/ibex-04.jpg)
 
-MeshRecipe is a Codex skill for hard-surface modeling. Give it a product photo, a sketch, or a four-view turnaround. Codex writes Blender Python, builds a first pass, and refines it against the reference. You get the editable `.blend`, the Python scripts that built it, and a static GLB that Codex reimports into Blender for verification.
+MeshRecipe is a hard-surface modeling skill for Codex and Claude Code. Give it a product photo, a sketch, or a four-view turnaround. The agent writes Blender Python, builds a first pass, and refines it against the reference. You get the editable `.blend`, the Python scripts that built it, and a static GLB that Codex reimports into Blender for verification.
 
 > **$meshrecipe** Build this field case from the attached views. Keep the lid, latches, and handle separately editable. Make the handle recess 10 mm deep. Show me the draft and revision from the same angles, then reimport the GLB and check the depth.
 
@@ -32,23 +32,31 @@ The final model has a deeper grip and a smoother lens. Mean silhouette overlap f
 
 ## Install
 
-You need Codex, Git, Node.js 22.20 or later for the installer, Python 3.11 or later, and Blender. The recorded Windows setup used Blender 5.2.2 LTS and `skills` 1.10.1. Blender runs in the background. A live Blender MCP connection and access to the private example model library are optional.
+You need Codex or Claude Code, Git, Node.js 22.20 or later for the installer, Python 3.11 or later, and Blender. The recorded Windows setup used Blender 5.2.2 LTS and `skills` 1.10.1. Blender runs in the background. A live Blender MCP connection and access to the private example model library are optional.
 
 Choose one installation method. For **this project**, run the following command in its folder.
 
 ```sh
+# Codex
 npx skills add silbaram/meshrecipe --skill meshrecipe -a codex
+# Claude Code
+npx skills add silbaram/meshrecipe --skill meshrecipe -a claude-code
 ```
 
 For **all projects under your user account**, add `-g`.
 
 ```sh
+# Codex
 npx skills add silbaram/meshrecipe --skill meshrecipe -a codex -g
+# Claude Code
+npx skills add silbaram/meshrecipe --skill meshrecipe -a claude-code -g
 ```
 
-Open the project and ask Codex to run `job.py doctor`. Check the Blender path, output folders, and all 8 roles. See the [quickstart](docs/en/guide.md) for manual checks and help setting `BLENDER_EXE`.
+To use both, pass `-a codex -a claude-code` in one command. Both tools then share a single skill folder.
 
-Attach your reference and try the prompt above. You can also request a plan or a review without changing files. For a build, MeshRecipe selects the reasoning effort for each stage based on the design.
+Open the project and ask the agent to run `job.py doctor`. Check the Blender path, output folders, and all 8 roles. See the [quickstart](docs/en/guide.md) for manual checks and help setting `BLENDER_EXE`.
+
+Attach your reference and try the prompt above. In Claude Code, type `/meshrecipe` instead of `$meshrecipe`. You can also request a plan or a review without changing files. For a build, MeshRecipe selects the reasoning effort for each stage based on the design.
 
 | Route | Typical design | Analyze | Draft | Refine | Independent review |
 | --- | --- | --- | --- | --- | --- |

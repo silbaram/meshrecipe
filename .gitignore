@@ -9,6 +9,7 @@
 /.meshrecipe/
 /.blender-fourview/
 /.codex/
+/.claude/
 *.blend*
 *.glb
 __pycache__/

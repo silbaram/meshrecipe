@@ -2,7 +2,7 @@
 
 [Documentation](index.md) · [한국어](../../.agents/skills/meshrecipe/references/run.md)
 
-Use Python 3.11 or later and Blender. MeshRecipe has been tested with Blender 5.2.2 and requires no extra Python packages. Run the commands from the project folder. Use the scripts and role definitions in the installed skill folder.
+Use Python 3.11 or later and Blender. MeshRecipe has been tested with Blender 5.2.2 and requires no extra Python packages. The system Python may lack PIL and numpy. Compare images with the [side-by-side boards](#try-the-script-before-publishing), and use Blender's Python, which includes numpy, for other calculations. Run the commands from the project folder. Use the scripts and role definitions in the installed skill folder.
 
 MeshRecipe looks for Blender in `BLENDER_EXE`, then on `PATH`, then in the standard macOS or Windows installation directories. It starts a separate background process and leaves your open Blender session untouched. Use `rust-blender-mcp` only for live inspection.
 
@@ -31,7 +31,7 @@ python -B $runner start --job $job --reference $art --route simple --reason 'Rep
 
 For matching orthographic views in the same pose, add `--masks <folder>` to `start`. Include one or more of `front.png`, `left.png`, `right.png`, and `back.png`. Only supply views whose directions you have confirmed. Each mask must be an 8-bit, non-interlaced PNG with at least one empty pixel around the entire outline. Use a binary white object on black or a cutout on a transparent background. Leave the masks unchanged after starting the job.
 
-The runner aligns each mask to the draft silhouette's center and longest dimension using uniform scaling. It applies the same transform to the refinement and warns about missing views. Intersection over union (IoU) and mean changes cover only the measured outlines. Check absolute size, position, and recess depth separately.
+The runner aligns each mask to the draft silhouette's center and longest dimension using uniform scaling. It applies the same transform to the refinement and warns about missing views and views whose outline overlap fell by at least 0.01 percentage points. Smaller losses stay in the recorded numbers. Intersection over union (IoU) and mean changes cover only the measured outlines. Check absolute size, position, and recess depth separately.
 
 To compare part positions inside the outline, pass `--masks masks --landmarks landmarks.json` to `start`. Before modeling, record known points and the exact mesh names you will use in both versions.
 
@@ -66,7 +66,9 @@ Prepare the [modeling scripts](modeling.md) and handoffs before running each sta
 | --- | --- | --- | --- |
 | `base` | `base.py`, `handoff.md` | `low` | `high` |
 | `refined` | `refine.py`, `handoff.md` | `medium` | `xhigh` |
-| `retry` | `refine.py`, `handoff.md` | `medium` | `xhigh` |
+| `retry` | `refine.py`, `handoff.md` | `medium` | `xhigh` or `high` |
+
+A retry only repairs the listed findings, so `precision` also accepts `high` for it. Claude Code uses `high`.
 
 For game attachment points, add Empties to the editable model and pass [`--anchor`](attachments.md) to `run`. See [View comparisons](views.md) for isolated parts and in-game captures.
 
@@ -79,6 +81,21 @@ python -B $runner inspect --job $job --stage base --mesh "Lever" --mesh "Backing
 python -B $runner run --job $job --stage refined --executed-as medium
 python -B $runner inspect --job $job --compact
 ```
+
+### Try the script before publishing
+
+On the `precision` route, the person building or refining the model checks the script with `trial` first. A trial is never a candidate. Results collect in `<stage>/trial-01` and later folders. One command builds the model, renders six views, measures outlines and landmarks, repeats the close-up checks, compares overlaps with the draft, and prints a one-line JSON summary.
+
+```powershell
+python -B $runner trial --job $job --stage refined
+```
+
+- Each stage allows three trials. Failed builds do not count. Fix the most visible differences before the first trial. After that, fix the `clash` findings together with the parts whose shapes differ most from the enlarged reference. Revert a part that ends up further from the reference than the draft. Stop early if the remaining differences are small. Do not spend a trial on a 0.1-point IoU gain. Use `--extra "<reason>"` only when a defect still needs another trial.
+- `closeups` applies the job's `checks.json` to both the draft and the trial. Use `--checks` for another file. `--locks` and `--contacts` work as they do for `run`.
+- `clash.hidden` lists parts whose visible area fell by at least 15% from the draft, with the before and after shares in `visible` and the new obstructions in `blocked_by`. `clash.crossed` lists pairs that did not touch in the draft and now penetrate each other by at least 0.2% of the model diagonal, with the depth. `crossed_shallow` only counts shallower new penetrations. Find their names under `pairs` in `clash.json` in the same folder. Intended overlaps also appear, so check them in `boards`. Fix unintended ones and explain the rest in `handoff.md`. Newly added parts, penetration into open meshes, and overlaps already in the draft are not listed.
+- `boards` places the reference, previous stage, current result, and outline difference side by side on a light background. Without masks, only the renders appear. Dark renders are brightened, so judge colors from the original renders. Open the close-ups or originals for small parts.
+
+A published `run` also creates the `board` folder, and refinement stages save `clash.json`. The side-by-side close-ups from `surface` are in the `board` folder of its output. If an aid cannot be created, `aids_notice` gives the reason and the candidate stays valid.
 
 ### Read the draft handoff
 
@@ -125,7 +142,8 @@ The `evidence` value from `inspect` identifies the verification records for the 
 - Set `reviewer` to `qa_medium` for `simple`, `qa_high` for `precision`, or `local` for a direct review.
 - Automatic selection needs a valid draft and at least one valid refinement. The `views` array must contain all six names exactly once. Report any missing render and review it before selecting.
 - Set `decision` to `base`, `refined`, `retry`, or `revise`. For `revise`, address the specific findings, run the `retry` stage, and review a fresh `inspect` result. To retain earlier assessments, save the new one separately and pass `--assessment <new-file>` to `finish`.
-- Resolve warnings on the selected model first. Only for intentional conditions, explain the reason in `accept_warning`.
+- `clash` does not block selection. Check each entry in the images, decide whether it is a defect, and record remaining defects in `limits`. The six views may be reviewed in the `boards` images.
+- Resolve warnings on the selected model first. Check both `warnings` and `silhouette.warnings` in the `inspect` output. Only for intentional conditions, explain the reason in `accept_warning`.
 
 ```powershell
 python -B $runner finish --job $job --choose auto

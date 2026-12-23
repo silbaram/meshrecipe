@@ -101,6 +101,22 @@ class SilhouetteTest(unittest.TestCase):
         self.assertEqual(len(report["warnings"]), 1)
         self.assertIn("right", report["warnings"][0])
 
+    def test_warns_only_when_the_loss_is_visible_in_the_report(self):
+        size = 160
+        self.frame["size"] = size
+        for folder in self.dirs:
+            (folder / "frame.json").write_text(json.dumps(self.frame), encoding="utf-8")
+            rectangle(folder / "front.png", (5, 5, 150, 150), size=(size, size))
+        # One pixel of 22,500 is 0.004 percentage points. Three pixels are 0.013.
+        for missing, expected in ((1, 0), (3, 1)):
+            with self.subTest(missing=missing):
+                write_png(self.b / "front.png", (size, size), lambda x, y: (
+                    b"\0\0\0\xff" if 5 <= x < 155 and 5 <= y < 155 and not (y == 80 and 80 <= x < 80+missing)
+                    else b"\0\0\0\0"))
+                report = s.compare(*self.dirs)
+                self.assertAlmostEqual(report["delta"], -missing/22500)
+                self.assertEqual(sum("decreased" in w for w in report["warnings"]), expected)
+
     def landmark_fixture(self, center=None):
         self.frame.update(ortho_scale=12, center=center or [0, 0, 0])
         for i, folder in enumerate((self.a, self.b)):

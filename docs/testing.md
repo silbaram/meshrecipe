@@ -30,6 +30,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python te
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_reuse.py -- runs-test-reuse
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_geometry.py -- runs-test-geometry
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_surface.py
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_review_aids.py
 python -B tests/blender_parts.py
 ```
 
@@ -46,14 +47,17 @@ python -B tests/blender_catalog.py "/absolute/path/to/model-repository" "/absolu
 ```sh
 python -B tests/skill_discovery.py new-discovery-run
 python -B tests/skill_discovery.py new-guided-run --project-guide
+python -B tests/skill_discovery.py new-claude-run --cli claude
 ```
 
-각 명령은 새 프로젝트에 스킬을 복사하고 한국어 요청 10개를 각각 별도의 읽기 전용 Codex CLI 세션에서 시험합니다. 두 번째 명령의 `--project-guide`는 해당 시험 프로젝트에만 [선택 규칙](../.agents/skills/meshrecipe/assets/modeling-project.md)을 추가합니다. 이 시험은 선택 사항이며 로그인과 모델 사용량이 필요합니다. 단위 테스트에는 포함되지 않습니다. 영어 요청에 대한 자동 선택은 측정하지 않습니다.
+각 명령은 새 프로젝트에 스킬을 복사하고 한국어 요청 10개를 각각 별도의 읽기 전용 Codex CLI 세션에서 시험합니다. `--cli claude`를 지정하면 Claude Code에서 최대 4건씩 동시에 시험합니다. 두 번째 명령의 `--project-guide`는 해당 시험 프로젝트에만 [선택 규칙](../.agents/skills/meshrecipe/assets/modeling-project.md)을 추가합니다. 이 시험은 선택 사항이며 로그인과 모델 사용량이 필요합니다. 단위 테스트에는 포함되지 않습니다. 영어 요청에 대한 자동 선택은 측정하지 않습니다.
 
 | 결과 JSON의 `read` | 의미 |
 | --- | --- |
 | `true` | 완료된 응답에서 동일한 명령이 시험 프로젝트의 `SKILL.md` 경로를 사용해 성공했고 본문 전체를 출력한 기록이 확인됩니다. |
 | `false` | 파일을 읽은 흔적이 없습니다. |
 | `null` | 다른 사본을 읽었거나 출력이 불완전하거나 명령이 실패해 판단하기 어렵습니다. 미열람과 구분해 집계하세요. |
+
+Claude Code에서는 `Skill` 도구가 시험 프로젝트의 스킬 폴더에서 본문 전체를 불러온 기록을 확인합니다.
 
 `read_event`에는 해당 명령과 종료 코드, 경로와 본문의 일치 여부, 문서와 명령 출력의 SHA-256이 남습니다. 해시를 계산할 때 UTF-8 BOM과 줄바꿈 차이를 정규화합니다. 여러 파일을 함께 읽으면 출력 해시가 달라질 수 있습니다. 자동 선택은 실행마다 달라질 수 있고 열람 기록만으로 답변이 적절했는지 알 수 없으므로 `answer`도 확인하세요.

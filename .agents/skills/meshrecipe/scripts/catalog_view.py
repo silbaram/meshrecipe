@@ -69,7 +69,7 @@ def _card(item: dict, old: bool) -> str:
       <footer>
         <div class="actions">
           <button class="copy" aria-label="ID 복사 {identifier}" title="ID 복사">{_icon("copy")}<code>{identifier}</code></button>
-          <button class="reuse" title="Codex에 붙여 넣을 요청문 복사">{_icon("reuse")}재사용 요청 복사</button>
+          <button class="reuse" title="Codex나 Claude Code에 붙여 넣을 요청문 복사">{_icon("reuse")}재사용 요청 복사</button>
         </div>
         <nav aria-label="{title} {version} 파일">{links}</nav>
       </footer>
@@ -206,7 +206,7 @@ textarea { display:block; width:100%; height:9em; padding:10px; margin:10px 0; f
 </svg>
 <main>
 <div class="brand"><svg aria-hidden="true"><use href="#box"/></svg>
- <div><code>$meshrecipe</code><h1>모델 라이브러리</h1></div></div>"""
+ <div><code>MeshRecipe</code><h1>모델 라이브러리</h1></div></div>"""
 
 _END = r"""
 <div class="empty" id="none" hidden><h2>조건에 맞는 모델이 없습니다</h2>
@@ -268,7 +268,7 @@ async function copy(value, message) {
 }
 for (const {el} of cards) {
   const id = el.querySelector(".copy code").textContent;
-  const prompt = `$meshrecipe 라이브러리에서 ${id} 모델과 제작 코드를 불러와 주세요. 원본은 보존하고 변경한 모델과 코드는 새 버전으로 저장해 주세요. [변경할 내용을 적어 주세요]`;
+  const prompt = `meshrecipe 스킬로 라이브러리에서 ${id} 모델과 제작 코드를 불러와 주세요. 원본은 보존하고 변경한 모델과 코드는 새 버전으로 저장해 주세요. [변경할 내용을 적어 주세요]`;
   el.querySelector(".copy").onclick = () => copy(id, "모델 ID를 복사했습니다.");
   el.querySelector(".reuse").onclick = () => copy(prompt, "재사용 요청문을 복사했습니다.");
   for (const tag of el.querySelectorAll(".tag")) {

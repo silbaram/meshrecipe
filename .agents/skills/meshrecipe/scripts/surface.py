@@ -125,7 +125,7 @@ def validate_views(plan, views, pinned, meshes):
     return cameras
 
 
-def report(plan, results):
+def report(plan, results, boards=False):
     text = ["# GLB 근접 형상 검수", "", "같은 월드 좌표에서 각 후보를 다시 불러와 측정했다. "
             "홈 깊이는 첫 점과 나머지 점의 차이, 조립 간격은 판 뒷면에서 받침까지의 거리다. "
             "음의 간격은 지정한 축에서의 겹침을 뜻한다. 곡면은 이웃한 표본 사이의 면 법선 각도를 기록했다.",
@@ -163,10 +163,14 @@ def report(plan, results):
             for i, view in enumerate(plan["views"], 1):
                 text.append(f"[{view['name']}]({stage}/{i:02d}.png)  ")
         text.append("")
+    if boards:
+        text += ["## 나란히 보기", "", "왼쪽부터 " + ", ".join(results) + ". 밝기를 올린 비교용 이미지다.", ""]
+        text += [f"[{view['name']}](board/{i:02d}.png)  " for i, view in enumerate(plan["views"], 1)] + [""]
     return "\n".join(text) + "[검사 좌표](checks.json) · [전체 측정값](surface.json)\n"
 
 
 def run(args, blender_exe, invoke):
+    import board
     import quality_gate
     from silhouette import png
     from records import checked_spec, copy, digest, read, require_unused, staged_output, write
@@ -237,7 +241,15 @@ def run(args, blender_exe, invoke):
             if digest(path) != expected:
                 raise ValueError(f"검사 도중 파일 변경  {path}")
         write(stage / "surface.json", results)
-        (stage / "report.md").write_text(report(plan, results), encoding="utf-8")
+        notice = None
+        try:
+            board.closeups({name: stage / name for name in results}, len(plan["views"]), stage / "board", exe, invoke)
+        except (ValueError, OSError) as err:
+            # The measurements stand on their own. Say so instead of dropping them.
+            notice = f"나란히 보기 생략  {str(err).splitlines()[0]}"
+        (stage / "report.md").write_text(report(plan, results, notice is None), encoding="utf-8")
     print(out / "report.md")
+    if notice:
+        print(notice)
     for name, item in results.items():
         print(name, {s: sum(r["status"] == s for r in item["rows"]) for s in LABELS})
